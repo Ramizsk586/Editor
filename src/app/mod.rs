@@ -1,0 +1,11 @@
+pub mod ai;
+pub mod diagnostics;
+pub mod diff;
+pub mod icons;
+pub mod local_ai;
+pub mod python;
+pub mod settings;
+pub mod syntax;
+pub mod terminal;
+pub mod theme;
+pub mod window;

@@ -1,0 +1,14 @@
+# Rust build artifacts
+/target/
+
+# Windows build output
+*.exe
+*.pdb
+/dist/
+
+# Editor and OS files
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
