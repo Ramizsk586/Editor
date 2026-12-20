@@ -34,6 +34,77 @@ pub const WATERMARK: Color32 = Color32::from_rgb(31, 31, 27);
 pub const KEYCAP_BG: Color32 = Color32::from_rgb(49, 49, 43);
 pub const KEYCAP_BORDER: Color32 = Color32::from_rgb(64, 64, 56);
 
+use std::sync::RwLock;
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub is_light: bool,
+    pub bg_title_bar: Color32,
+    pub bg_sidebar: Color32,
+    pub bg_tab_bar: Color32,
+    pub bg_tab_inactive: Color32,
+    pub bg_editor: Color32,
+    pub bg_editor_active_line: Color32,
+    pub bg_terminal: Color32,
+    pub bg_status_bar: Color32,
+    pub bg_input: Color32,
+    pub bg_popup: Color32,
+    pub bg_hover: Color32,
+    pub bg_selected: Color32,
+    pub border: Color32,
+    pub border_strong: Color32,
+    pub text_primary: Color32,
+    pub text_bright: Color32,
+    pub text_muted: Color32,
+    pub text_dim: Color32,
+}
+
+static ACTIVE_PALETTE: RwLock<Palette> = RwLock::new(Palette {
+    is_light: false,
+    bg_title_bar: BG_TITLE_BAR,
+    bg_sidebar: BG_SIDEBAR,
+    bg_tab_bar: BG_TAB_BAR,
+    bg_tab_inactive: BG_TAB_INACTIVE,
+    bg_editor: BG_EDITOR,
+    bg_editor_active_line: BG_EDITOR_ACTIVE_LINE,
+    bg_terminal: BG_TERMINAL,
+    bg_status_bar: BG_STATUS_BAR,
+    bg_input: BG_INPUT,
+    bg_popup: BG_POPUP,
+    bg_hover: BG_HOVER,
+    bg_selected: BG_SELECTED,
+    border: BORDER,
+    border_strong: BORDER_STRONG,
+    text_primary: TEXT_PRIMARY,
+    text_bright: TEXT_BRIGHT,
+    text_muted: TEXT_MUTED,
+    text_dim: TEXT_DIM,
+});
+
+pub fn palette() -> Palette {
+    ACTIVE_PALETTE.read().map(|p| *p).unwrap_or(Palette {
+        is_light: false,
+        bg_title_bar: BG_TITLE_BAR,
+        bg_sidebar: BG_SIDEBAR,
+        bg_tab_bar: BG_TAB_BAR,
+        bg_tab_inactive: BG_TAB_INACTIVE,
+        bg_editor: BG_EDITOR,
+        bg_editor_active_line: BG_EDITOR_ACTIVE_LINE,
+        bg_terminal: BG_TERMINAL,
+        bg_status_bar: BG_STATUS_BAR,
+        bg_input: BG_INPUT,
+        bg_popup: BG_POPUP,
+        bg_hover: BG_HOVER,
+        bg_selected: BG_SELECTED,
+        border: BORDER,
+        border_strong: BORDER_STRONG,
+        text_primary: TEXT_PRIMARY,
+        text_bright: TEXT_BRIGHT,
+        text_muted: TEXT_MUTED,
+        text_dim: TEXT_DIM,
+    })
+}
+
 pub fn apply_theme(ctx: &egui::Context) {
     apply_theme_variant(ctx, false, 0, ACCENT_BLUE);
 }
@@ -47,15 +118,15 @@ pub fn apply_theme_variant(
     let (bg_panel, bg_popup, bg_input, bg_hover, bg_sel, border, border_strong, text_primary, text_bright) =
         if is_light {
             (
-                Color32::from_rgb(248, 248, 246),
-                Color32::from_rgb(255, 255, 255),
-                Color32::from_rgb(242, 242, 238),
-                Color32::from_rgb(232, 232, 226),
-                Color32::from_rgb(218, 224, 232),
-                Color32::from_rgb(214, 214, 208),
-                Color32::from_rgb(186, 186, 178),
-                Color32::from_rgb(36, 36, 32),
-                Color32::from_rgb(16, 16, 14),
+                Color32::from_rgb(252, 252, 250), // Crisp warm white editor
+                Color32::from_rgb(255, 255, 255), // Pure white popups
+                Color32::from_rgb(243, 244, 246), // Soft neutral input
+                Color32::from_rgb(233, 236, 240), // Subtle hover
+                Color32::from_rgb(219, 229, 242), // Clear soft selection
+                Color32::from_rgb(218, 221, 226), // Crisp subtle border
+                Color32::from_rgb(188, 194, 202), // Strong border
+                Color32::from_rgb(31, 35, 40),    // High-contrast ink text
+                Color32::from_rgb(13, 17, 23),    // Deep charcoal headings
             )
         } else {
             match color_theme_idx {
@@ -97,6 +168,57 @@ pub fn apply_theme_variant(
                 ),
             }
         };
+
+    if let Ok(mut pal) = ACTIVE_PALETTE.write() {
+        let (bar, side, active_line, muted, dim) = if is_light {
+            (
+                Color32::from_rgb(236, 239, 243),
+                Color32::from_rgb(244, 246, 248),
+                Color32::from_rgb(241, 245, 250),
+                Color32::from_rgb(89, 99, 110),
+                Color32::from_rgb(132, 141, 151),
+            )
+        } else {
+            match color_theme_idx {
+                1 => (
+                    Color32::from_rgb(24, 26, 22),
+                    Color32::from_rgb(27, 29, 24),
+                    Color32::from_rgb(43, 46, 38),
+                    TEXT_MUTED,
+                    TEXT_DIM,
+                ),
+                2 => (
+                    Color32::from_rgb(15, 19, 27),
+                    Color32::from_rgb(18, 23, 32),
+                    Color32::from_rgb(32, 40, 54),
+                    Color32::from_rgb(142, 156, 176),
+                    Color32::from_rgb(100, 114, 134),
+                ),
+                _ => (BG_TITLE_BAR, BG_SIDEBAR, BG_EDITOR_ACTIVE_LINE, TEXT_MUTED, TEXT_DIM),
+            }
+        };
+        *pal = Palette {
+            is_light,
+            bg_title_bar: bar,
+            bg_sidebar: side,
+            bg_tab_bar: side,
+            bg_tab_inactive: side,
+            bg_editor: bg_panel,
+            bg_editor_active_line: active_line,
+            bg_terminal: side,
+            bg_status_bar: bar,
+            bg_input,
+            bg_popup,
+            bg_hover,
+            bg_selected: bg_sel,
+            border,
+            border_strong,
+            text_primary,
+            text_bright,
+            text_muted: muted,
+            text_dim: dim,
+        };
+    }
 
     let mut visuals = if is_light {
         egui::Visuals::light()

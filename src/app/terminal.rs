@@ -137,8 +137,10 @@ pub struct TerminalState {
     pub history: Vec<String>,
     pub history_idx: Option<usize>,
     pub running: bool,
+    pub debugging: bool,
     pub ac_index: usize,
     pub ac_dismissed: bool,
+    pub shell: String,
     cached_cwd: Option<PathBuf>,
     cached_entries: Vec<(String, bool)>,
     rx: Option<Receiver<TermEvent>>,
@@ -161,8 +163,10 @@ impl Default for TerminalState {
             history: Vec::new(),
             history_idx: None,
             running: false,
+            debugging: false,
             ac_index: 0,
             ac_dismissed: false,
+            shell: "powershell".to_string(),
             cached_cwd: None,
             cached_entries: Vec::new(),
             rx: None,
@@ -459,6 +463,7 @@ impl TerminalState {
         }
         if finished {
             self.running = false;
+            self.debugging = false;
             self.rx = None;
             self.child_stdin = None;
             self.child_handle = None;
@@ -567,6 +572,7 @@ impl TerminalState {
         if self.running {
             self.output.push_str("\n[Process stopped]\n");
             self.running = false;
+            self.debugging = false;
             self.rx = None;
         }
     }
@@ -702,6 +708,7 @@ impl TerminalState {
         }
         self.open = true;
         self.show_problems = false;
+        self.debugging = false;
         self.ac_dismissed = false;
         self.ac_index = 0;
 
@@ -714,6 +721,49 @@ impl TerminalState {
         let mut command = silent_command(py_exe);
         command.arg("-u").arg(file_path);
         self.spawn_streamed(ctx, command);
+    }
+
+    pub fn debug_python_file(
+        &mut self,
+        ctx: &egui::Context,
+        py_exe: &str,
+        file_path: &Path,
+        breakpoints: &[usize],
+    ) {
+        if self.running {
+            self.kill_running();
+        }
+        self.open = true;
+        self.show_problems = false;
+        self.debugging = true;
+        self.ac_dismissed = false;
+        self.ac_index = 0;
+
+        let fname = file_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "script.py".to_string());
+        self.output.push_str(&format!("[Debugging {fname} (pdb)]\n"));
+        if breakpoints.is_empty() {
+            self.output.push_str("[Paused at line 1 — use Continue / Step / Into / Vars above, or click gutter to add breakpoints.]\n");
+        }
+
+        let mut command = silent_command(py_exe);
+        command.args(["-u", "-m", "pdb"]).arg(file_path);
+        self.spawn_streamed(ctx, command);
+        for &ln in breakpoints {
+            self.send_stdin_line(&format!("b {ln}"));
+        }
+        if !breakpoints.is_empty() {
+            self.send_stdin_line("c");
+        }
+    }
+
+    pub fn send_stdin_line(&mut self, line: &str) {
+        if let Some(stdin) = self.child_stdin.as_mut() {
+            let _ = stdin.write_all(format!("{line}\n").as_bytes());
+            let _ = stdin.flush();
+        }
     }
 
     fn format_prompt(&self, cmd_text: &str) -> String {
@@ -770,7 +820,6 @@ impl TerminalState {
         }
 
         // If running a plain `python script.py` command, pass -u so input()/print() work live!
-        let mut command = silent_command("powershell");
         let ps_cmd = if cmd_text.starts_with("python ") && !cmd_text.contains(" -u ") {
             cmd_text.replacen("python ", "python -u ", 1)
         } else if cmd_text.starts_with("py ") && !cmd_text.contains(" -u ") {
@@ -778,7 +827,23 @@ impl TerminalState {
         } else {
             cmd_text
         };
-        command.args(["-NoProfile", "-Command", &ps_cmd]);
+        let command = match self.shell.as_str() {
+            "cmd" => {
+                let mut c = silent_command("cmd");
+                c.args(["/C", &ps_cmd]);
+                c
+            }
+            "pwsh" => {
+                let mut c = silent_command("pwsh");
+                c.args(["-NoProfile", "-Command", &ps_cmd]);
+                c
+            }
+            _ => {
+                let mut c = silent_command("powershell");
+                c.args(["-NoProfile", "-Command", &ps_cmd]);
+                c
+            }
+        };
         self.spawn_streamed(ctx, command);
     }
 

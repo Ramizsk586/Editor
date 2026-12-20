@@ -330,25 +330,32 @@ pub fn draw_toolbar_new_folder(ui: &egui::Ui, center: Pos2, color: Color32) {
 
 pub fn draw_toolbar_refresh(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
-    let s = Stroke::new(1.2_f32, color);
-    let r = 4.6_f32;
-    let segs = 12;
-    let start = -0.3_f32;
+    let r = 4.5_f32;
+    let segs = 24;
+    let start = -0.25_f32;
     let span = TAU * 0.78;
-    for i in 0..segs {
-        let a0 = start + span * (i as f32 / segs as f32);
-        let a1 = start + span * ((i + 1) as f32 / segs as f32);
-        p.line_segment(
-            [
-                center + Vec2::new(a0.cos() * r, a0.sin() * r),
-                center + Vec2::new(a1.cos() * r, a1.sin() * r),
-            ],
-            s,
-        );
+    let s = Stroke::new(1.35_f32, color);
+    let mut pts = Vec::with_capacity(segs + 1);
+    for i in 0..=segs {
+        let a = start + span * (i as f32 / segs as f32);
+        pts.push(center + Vec2::new(a.cos() * r, a.sin() * r));
     }
-    let tip = center + Vec2::new(start.cos() * r, start.sin() * r);
-    p.line_segment([tip, tip + Vec2::new(-3.0, -1.2)], s);
-    p.line_segment([tip, tip + Vec2::new(0.6, -3.2)], s);
+    p.add(egui::Shape::line(pts, s));
+
+    // Crisp filled triangle arrowhead at the clockwise leading end (strictly inside bounds)
+    let end_a = start + span;
+    let tip = center + Vec2::new(end_a.cos() * r, end_a.sin() * r);
+    // Tangent pointing clockwise (increasing angle)
+    let tx = -end_a.sin();
+    let ty = end_a.cos();
+    let nx = end_a.cos();
+    let ny = end_a.sin();
+    let head = vec![
+        tip + Vec2::new(tx * 2.2, ty * 2.2),
+        tip + Vec2::new(-tx * 1.8 + nx * 2.2, -ty * 1.8 + ny * 2.2),
+        tip + Vec2::new(-tx * 1.8 - nx * 2.2, -ty * 1.8 - ny * 2.2),
+    ];
+    p.add(egui::Shape::convex_polygon(head, color, Stroke::NONE));
 }
 
 pub fn draw_toolbar_collapse(ui: &egui::Ui, center: Pos2, color: Color32) {

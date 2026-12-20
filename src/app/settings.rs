@@ -38,6 +38,34 @@ const ACCENT_SWATCHES: [Color32; 6] = [
 ];
 
 const COLOR_THEMES: [&str; 3] = ["Kilo Warm Dark", "Charcoal Olive", "Midnight Slate"];
+
+fn shorten_executable_path(path: &str) -> String {
+    use std::path::Path;
+
+    let path = Path::new(path);
+    let Some(file_name) = path.file_name().map(|name| name.to_string_lossy()) else {
+        return path.to_string_lossy().to_string();
+    };
+
+    let separator = if path.to_string_lossy().contains('\\') {
+        '\\'
+    } else {
+        '/'
+    };
+    let mut prefix = String::new();
+    for component in path.components() {
+        if let std::path::Component::Prefix(prefix_component) = component {
+            prefix = prefix_component.as_os_str().to_string_lossy().to_string();
+            break;
+        }
+    }
+
+    if prefix.is_empty() {
+        format!("...{}{}", separator, file_name)
+    } else {
+        format!("{}{}...{}{}", prefix, separator, separator, file_name)
+    }
+}
 const API_FORMATS: [(&str, &str); 6] = [
     ("openai", "OpenAI Chat (/chat/completions)"),
     ("openai-responses", "OpenAI Responses (/responses)"),
@@ -64,8 +92,14 @@ pub struct EditorSettings {
     pub word_wrap: bool,
     pub auto_save: bool,
     pub auto_save_delay_ms: u64,
+    pub format_on_save: bool,
+    pub show_hover_docs: bool,
+    pub show_hidden_files: bool,
     pub diagnostics_enabled: bool,
     pub term_font_size: f32,
+    pub term_autocomplete: bool,
+    pub term_clear_on_run: bool,
+    pub term_shell: String,
     pub search_query: String,
     pub category: SettingsCategory,
     pub theme_mode: ThemeMode,
@@ -99,8 +133,14 @@ impl Default for EditorSettings {
             word_wrap: false,
             auto_save: true,
             auto_save_delay_ms: 600,
+            format_on_save: false,
+            show_hover_docs: true,
+            show_hidden_files: false,
             diagnostics_enabled: true,
             term_font_size: 12.0,
+            term_autocomplete: true,
+            term_clear_on_run: false,
+            term_shell: "powershell".to_string(),
             search_query: String::new(),
             category: SettingsCategory::Appearance,
             theme_mode: ThemeMode::Dark,
@@ -195,6 +235,21 @@ impl EditorSettings {
                         s.auto_save_delay_ms = n.clamp(100, 10_000);
                     }
                 }
+                "format_on_save" => {
+                    if let Ok(b) = v.parse::<bool>() {
+                        s.format_on_save = b;
+                    }
+                }
+                "show_hover_docs" => {
+                    if let Ok(b) = v.parse::<bool>() {
+                        s.show_hover_docs = b;
+                    }
+                }
+                "show_hidden_files" => {
+                    if let Ok(b) = v.parse::<bool>() {
+                        s.show_hidden_files = b;
+                    }
+                }
                 "diagnostics_enabled" => {
                     if let Ok(b) = v.parse::<bool>() {
                         s.diagnostics_enabled = b;
@@ -203,6 +258,21 @@ impl EditorSettings {
                 "term_font_size" => {
                     if let Ok(n) = v.parse::<f32>() {
                         s.term_font_size = n.clamp(9.0, 24.0);
+                    }
+                }
+                "term_autocomplete" => {
+                    if let Ok(b) = v.parse::<bool>() {
+                        s.term_autocomplete = b;
+                    }
+                }
+                "term_clear_on_run" => {
+                    if let Ok(b) = v.parse::<bool>() {
+                        s.term_clear_on_run = b;
+                    }
+                }
+                "term_shell" => {
+                    if matches!(v, "powershell" | "pwsh" | "cmd") {
+                        s.term_shell = v.to_string();
                     }
                 }
                 "theme_mode" => match v {
@@ -237,7 +307,7 @@ impl EditorSettings {
             ThemeMode::System => "system",
         };
         let data = format!(
-            "font_size={}\ntab_size={}\nshow_line_numbers={}\nshow_indent_guides={}\nauto_pairs={}\nmatch_brackets={}\nword_wrap={}\nauto_save={}\nauto_save_delay_ms={}\ndiagnostics_enabled={}\nterm_font_size={}\ntheme_mode={}\ncolor_theme_idx={}\naccent_idx={}\n",
+            "font_size={}\ntab_size={}\nshow_line_numbers={}\nshow_indent_guides={}\nauto_pairs={}\nmatch_brackets={}\nword_wrap={}\nauto_save={}\nauto_save_delay_ms={}\nformat_on_save={}\nshow_hover_docs={}\nshow_hidden_files={}\ndiagnostics_enabled={}\nterm_font_size={}\nterm_autocomplete={}\nterm_clear_on_run={}\nterm_shell={}\ntheme_mode={}\ncolor_theme_idx={}\naccent_idx={}\n",
             self.font_size,
             self.tab_size,
             self.show_line_numbers,
@@ -247,8 +317,14 @@ impl EditorSettings {
             self.word_wrap,
             self.auto_save,
             self.auto_save_delay_ms,
+            self.format_on_save,
+            self.show_hover_docs,
+            self.show_hidden_files,
             self.diagnostics_enabled,
             self.term_font_size,
+            self.term_autocomplete,
+            self.term_clear_on_run,
+            self.term_shell,
             mode,
             self.color_theme_idx,
             self.accent_idx,
@@ -1082,12 +1158,60 @@ impl EditorSettings {
                                             },
                                         );
                                         self.diagnostics_enabled = diag;
+                                        draw_row_divider(ui, divider_col);
+                                        let mut fos = self.format_on_save;
+                                        draw_setting_row(
+                                            ui,
+                                            "Format on Save",
+                                            "Format Python files with ruff/black on save (Shift+Alt+F).",
+                                            |ui| {
+                                                draw_pill_toggle(
+                                                    ui,
+                                                    "toggle_format_on_save",
+                                                    &mut fos,
+                                                    accent,
+                                                );
+                                            },
+                                        );
+                                        self.format_on_save = fos;
+                                        draw_row_divider(ui, divider_col);
+                                        let mut hd = self.show_hover_docs;
+                                        draw_setting_row(
+                                            ui,
+                                            "Hover Docs",
+                                            "Show signature & docs tooltip when hovering incomplete code.",
+                                            |ui| {
+                                                draw_pill_toggle(
+                                                    ui,
+                                                    "toggle_hover_docs",
+                                                    &mut hd,
+                                                    accent,
+                                                );
+                                            },
+                                        );
+                                        self.show_hover_docs = hd;
+                                        draw_row_divider(ui, divider_col);
+                                        let mut hf = self.show_hidden_files;
+                                        draw_setting_row(
+                                            ui,
+                                            "Show Hidden Files & Folders",
+                                            "Show .git, .venv, venv, __pycache__ and dotfiles in Explorer.",
+                                            |ui| {
+                                                draw_pill_toggle(
+                                                    ui,
+                                                    "toggle_hidden_files",
+                                                    &mut hf,
+                                                    accent,
+                                                );
+                                            },
+                                        );
+                                        self.show_hidden_files = hf;
                                     });
                             }
 
                             // --------- TERMINAL ---------
                             if (self.category == SettingsCategory::Terminal && !searching)
-                                || (searching && match_q("terminal font size powershell venv"))
+                                || (searching && match_q("terminal font size shell powershell cmd pwsh autocomplete clear run venv"))
                             {
                                 if searching {
                                     ui.add_space(14.0);
@@ -1117,6 +1241,64 @@ impl EditorSettings {
                                             accent,
                                         );
                                         self.term_font_size = tfs;
+                                        draw_row_divider(ui, divider_col);
+
+                                        let mut shell = self.term_shell.clone();
+                                        draw_setting_row(
+                                            ui,
+                                            "Default Shell",
+                                            "Choose the shell used to run commands in the terminal.",
+                                            |ui| {
+                                                ui.horizontal(|ui| {
+                                                    for (val, label) in [
+                                                        ("powershell", "PowerShell"),
+                                                        ("pwsh", "pwsh"),
+                                                        ("cmd", "CMD"),
+                                                    ] {
+                                                        ui.selectable_value(
+                                                            &mut shell,
+                                                            val.to_string(),
+                                                            label,
+                                                        );
+                                                    }
+                                                });
+                                            },
+                                        );
+                                        self.term_shell = shell;
+                                        draw_row_divider(ui, divider_col);
+
+                                        let mut ac = self.term_autocomplete;
+                                        draw_setting_row(
+                                            ui,
+                                            "Command Autocomplete",
+                                            "Show suggestion popup for commands, flags, and files.",
+                                            |ui| {
+                                                draw_pill_toggle(
+                                                    ui,
+                                                    "toggle_term_ac",
+                                                    &mut ac,
+                                                    accent,
+                                                );
+                                            },
+                                        );
+                                        self.term_autocomplete = ac;
+                                        draw_row_divider(ui, divider_col);
+
+                                        let mut clr = self.term_clear_on_run;
+                                        draw_setting_row(
+                                            ui,
+                                            "Clear Before Run",
+                                            "Clear previous terminal output when running a Python file.",
+                                            |ui| {
+                                                draw_pill_toggle(
+                                                    ui,
+                                                    "toggle_term_clear",
+                                                    &mut clr,
+                                                    accent,
+                                                );
+                                            },
+                                        );
+                                        self.term_clear_on_run = clr;
                                     });
                             }
 
@@ -1343,52 +1525,7 @@ impl EditorSettings {
             .size(12.0)
             .color(theme::TEXT_MUTED),
         );
-        ui.add_space(14.0);
-
-        // Quick-add provider preset chips (sleek modern empty/onboarding feel)
-        ui.label(
-            RichText::new("Quick add")
-                .size(11.4)
-                .color(theme::TEXT_DIM),
-        );
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-            let presets = [
-                ("OpenAI", "openai", "https://api.openai.com/v1", "gpt-4o-mini"),
-                ("Groq", "openai", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
-                ("OpenRouter", "openai", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
-                ("Anthropic", "anthropic", "https://api.anthropic.com", "claude-3-5-haiku-latest"),
-                ("Ollama", "ollama", "http://localhost:11434", "qwen2.5-coder"),
-            ];
-            for (name, fmt, ep, mid) in presets {
-                let btn = egui::Button::new(
-                    RichText::new(format!("+ {name}"))
-                        .size(11.6)
-                        .color(theme::TEXT_PRIMARY),
-                )
-                .fill(bg_card)
-                .stroke(Stroke::new(1.0_f32, card_border))
-                .rounding(Rounding::same(14.0));
-                if ui.add(btn).clicked() {
-                    self.open_preset_modal(name, fmt, ep, mid);
-                }
-            }
-            let local_btn = egui::Button::new(
-                RichText::new("Local llama.cpp ->")
-                    .size(11.6)
-                    .color(accent),
-            )
-            .fill(Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 20))
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 110)))
-            .rounding(Rounding::same(14.0));
-            if ui.add(local_btn).clicked() {
-                self.category = SettingsCategory::LocalModels;
-                self.local_ai.ensure_scanned();
-            }
-        });
-
-        ui.add_space(16.0);
+        ui.add_space(10.0);
 
         if self.ai_config.models.is_empty() {
             Frame::none()
@@ -2109,12 +2246,14 @@ impl EditorSettings {
                         }
                         LocalBackend::LlamaCpp => {
                             if let Some(exe) = &det.llama_exe {
+                                let short_exe = shorten_executable_path(exe);
                                 let label = if det.llama_variant.is_empty() {
-                                    format!("Binary: {exe}")
+                                    format!("Binary: {short_exe}")
                                 } else {
-                                    format!("{} • {}", det.llama_variant, exe)
+                                    format!("{} • {}", det.llama_variant, short_exe)
                                 };
-                                ui.label(RichText::new(label).size(10.6).color(accent));
+                                ui.label(RichText::new(label).size(10.6).color(accent))
+                                    .on_hover_text(exe);
                             } else {
                                 ui.label(
                                     RichText::new("llama-server.exe not found.")
@@ -2480,20 +2619,31 @@ impl EditorSettings {
             .show(ui, |ui| {
                 ui.set_width(body_w - 24.0);
                 ui.horizontal(|ui| {
-                    let lbl = if self.local_ai.show_logs {
-                        "v Server Logs"
-                    } else {
-                        "> Server Logs"
-                    };
-                    if ui
-                        .add(
-                            egui::Label::new(
-                                RichText::new(lbl).size(11.6).color(theme::TEXT_PRIMARY),
-                            )
-                            .sense(Sense::click()),
-                        )
-                        .clicked()
-                    {
+                    let (row_rect, row) = ui.allocate_exact_size(
+                        Vec2::new(150.0, 24.0),
+                        Sense::click(),
+                    );
+                    if row.hovered() {
+                        ui.painter().rect_filled(
+                            row_rect,
+                            Rounding::same(4.0),
+                            theme::BG_HOVER,
+                        );
+                    }
+                    icons::draw_chevron(
+                        ui,
+                        Pos2::new(row_rect.left() + 7.0, row_rect.center().y),
+                        self.local_ai.show_logs,
+                        theme::TEXT_PRIMARY,
+                    );
+                    ui.painter().text(
+                        Pos2::new(row_rect.left() + 18.0, row_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        "Server Logs",
+                        FontId::proportional(11.6),
+                        theme::TEXT_PRIMARY,
+                    );
+                    if row.clicked() {
                         self.local_ai.show_logs = !self.local_ai.show_logs;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

@@ -106,6 +106,135 @@ pub struct SymbolInfo {
     pub line: usize,
 }
 
+pub fn find_definition(
+    symbol: &str,
+    current_text: &str,
+    current_path: &std::path::Path,
+    root: Option<&std::path::Path>,
+) -> Option<(std::path::PathBuf, usize)> {
+    if symbol.is_empty() {
+        return None;
+    }
+    for s in extract_symbols(current_text) {
+        if s.name == symbol {
+            return Some((current_path.to_path_buf(), s.line));
+        }
+    }
+    let root = root?;
+    let mut stack = vec![root.to_path_buf()];
+    let mut visited = 0usize;
+    while let Some(dir) = stack.pop() {
+        if visited > 400 {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if p.is_dir() {
+                if !matches!(
+                    name.as_str(),
+                    ".git" | ".venv" | "venv" | "__pycache__" | "node_modules" | "target"
+                ) {
+                    stack.push(p);
+                }
+            } else if p != current_path
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("py"))
+            {
+                visited += 1;
+                if let Ok(txt) = std::fs::read_to_string(&p) {
+                    for s in extract_symbols(&txt) {
+                        if s.name == symbol {
+                            return Some((p, s.line));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn hover_doc(symbol: &str, current_text: &str) -> Option<String> {
+    if symbol.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = current_text.lines().collect();
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        let is_def = trimmed
+            .strip_prefix("def ")
+            .or_else(|| trimmed.strip_prefix("async def "))
+            .or_else(|| trimmed.strip_prefix("class "));
+        if let Some(rest) = is_def {
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if name == symbol {
+                let mut doc = format!("Line {}: {}", idx + 1, trimmed.trim_end_matches(':'));
+                if let Some(next) = lines.get(idx + 1).map(|l| l.trim()) {
+                    if next.starts_with("\"\"\"") || next.starts_with("'''") {
+                        let q = &next[..3];
+                        let clean = next.trim_start_matches(q).trim_end_matches(q).trim();
+                        if !clean.is_empty() {
+                            doc.push_str(&format!("\n{clean}"));
+                        }
+                    }
+                }
+                return Some(doc);
+            }
+        }
+    }
+    let builtin = match symbol {
+        "print" => "print(*values, sep=' ', end='\\n', file=None, flush=False)\nPrints values to a stream, or to sys.stdout by default.",
+        "len" => "len(obj) -> int\nReturn the number of items in a container.",
+        "range" => "range(start, stop[, step]) -> range\nReturn an object that produces a sequence of integers.",
+        "enumerate" => "enumerate(iterable, start=0)\nYields (index, value) pairs from an iterable.",
+        "zip" => "zip(*iterables, strict=False)\nIterate over several iterables in parallel.",
+        "sorted" => "sorted(iterable, key=None, reverse=False) -> list\nReturn a new sorted list from the items in iterable.",
+        "open" => "open(file, mode='r', encoding=None)\nOpen file and return a corresponding file object.",
+        "isinstance" => "isinstance(obj, class_or_tuple) -> bool\nReturn whether an object is an instance of a class.",
+        "input" => "input(prompt='') -> str\nRead a string from standard input.",
+        "sum" => "sum(iterable, start=0)\nReturn the sum of a 'start' value plus an iterable of numbers.",
+        "min" => "min(iterable, *[, key, default])\nReturn the smallest item in an iterable.",
+        "max" => "max(iterable, *[, key, default])\nReturn the largest item in an iterable.",
+        "int" => "int(x=0, base=10) -> int\nConvert a number or string to an integer.",
+        "str" => "str(object='') -> str\nCreate a new string object from the given object.",
+        "list" => "list(iterable=()) -> list\nBuilt-in mutable sequence.",
+        "dict" => "dict(**kwargs) -> dict\nBuilt-in mapping (key -> value).",
+        "set" => "set(iterable=()) -> set\nBuilt-in unordered collection of unique elements.",
+        "tuple" => "tuple(iterable=()) -> tuple\nBuilt-in immutable sequence.",
+        "type" => "type(object) -> type\nReturn the type of an object.",
+        _ => return None,
+    };
+    Some(builtin.to_string())
+}
+
+pub fn smart_import_for(ident: &str) -> Option<&'static str> {
+    match ident {
+        "np" => Some("import numpy as np"),
+        "pd" => Some("import pandas as pd"),
+        "plt" => Some("import matplotlib.pyplot as plt"),
+        "os" => Some("import os"),
+        "sys" => Some("import sys"),
+        "json" => Some("import json"),
+        "re" => Some("import re"),
+        "math" => Some("import math"),
+        "time" => Some("import time"),
+        "datetime" => Some("import datetime"),
+        "Path" => Some("from pathlib import Path"),
+        "subprocess" => Some("import subprocess"),
+        "threading" => Some("import threading"),
+        "random" => Some("import random"),
+        _ => None,
+    }
+}
+
 pub fn extract_symbols(text: &str) -> Vec<SymbolInfo> {
     let mut out = Vec::new();
     for (idx, line) in text.lines().enumerate() {

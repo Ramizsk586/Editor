@@ -194,6 +194,7 @@ pub struct EditorApp {
     terminal_width: f32,
     diagnostics: DiagnosticsState,
     pending_jump_line: Option<usize>,
+    breakpoints: std::collections::HashMap<PathBuf, std::collections::BTreeSet<usize>>,
 }
 
 impl Default for EditorApp {
@@ -247,6 +248,7 @@ impl Default for EditorApp {
             terminal_width: 380.0,
             diagnostics: DiagnosticsState::default(),
             pending_jump_line: None,
+            breakpoints: std::collections::HashMap::new(),
         }
     }
 }
@@ -1079,7 +1081,73 @@ impl EditorApp {
         }
     }
 
+    fn format_active_tab(&mut self) {
+        let Some(idx) = self.active_tab_idx else {
+            return;
+        };
+        let Some(tab) = self.open_tabs.get_mut(idx) else {
+            return;
+        };
+        let is_py = tab
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("py"));
+        if !is_py {
+            return;
+        }
+        let mut formatted: Option<String> = None;
+        for (bin, args) in [
+            ("ruff", vec!["format", "--stdin-filename", "file.py", "-"]),
+            ("black", vec!["-q", "-"]),
+        ] {
+            if let Ok(mut child) = super::python::silent_command(bin)
+                .args(&args)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    use std::io::Write;
+                    let _ = stdin.write_all(tab.content.as_bytes());
+                }
+                if let Ok(out) = child.wait_with_output() {
+                    if out.status.success() {
+                        if let Ok(s) = String::from_utf8(out.stdout) {
+                            formatted = Some(s.replace("\r\n", "\n"));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let next = formatted.unwrap_or_else(|| {
+            let mut lines: Vec<String> = tab
+                .content
+                .lines()
+                .map(|l| l.trim_end().to_string())
+                .collect();
+            while lines.last().is_some_and(|l| l.is_empty()) {
+                lines.pop();
+            }
+            if lines.is_empty() {
+                String::new()
+            } else {
+                format!("{}\n", lines.join("\n"))
+            }
+        });
+        if next != tab.content {
+            tab.content = next;
+            tab.cached_line_count = tab.content.split('\n').count().max(1);
+            tab.dirty = true;
+        }
+    }
+
     fn save_active_tab(&mut self) {
+        if self.settings.format_on_save {
+            self.format_active_tab();
+        }
         if let Some(idx) = self.active_tab_idx {
             if let Some(tab) = self.open_tabs.get_mut(idx) {
                 if fs::write(&tab.path, &tab.content).is_ok() {
@@ -1166,8 +1234,8 @@ impl EditorApp {
         }
     }
 
-    fn resolve_python_exe(&self, file_path: Option<&Path>) -> String {
-        // 1. Always prefer the environment activated in the Terminal!
+    fn resolve_python_exe(&self, _file_path: Option<&Path>) -> String {
+        // Only use a virtual environment when it is explicitly activated in the Terminal.
         if let Some(env_dir) = &self.terminal.activated_env {
             let venv_py = env_dir.join("Scripts").join("python.exe");
             if venv_py.is_file() {
@@ -1176,34 +1244,6 @@ impl EditorApp {
             let conda_py = env_dir.join("python.exe");
             if conda_py.is_file() {
                 return conda_py.to_string_lossy().to_string();
-            }
-        }
-        // 2. Next use the active Python interpreter selected in Python Environments
-        if let Some(env) = &self.python_mgr.active_env {
-            let exe = self.python_mgr.python_exe_for(env);
-            if Path::new(&exe).is_file() {
-                return exe;
-            }
-        }
-        // 3. Auto-detect .venv / venv in the opened root folder or parent of file
-        let mut search_roots = Vec::new();
-        if let Some(f) = file_path {
-            if let Some(p) = f.parent() {
-                search_roots.push(p.to_path_buf());
-                if let Some(pp) = p.parent() {
-                    search_roots.push(pp.to_path_buf());
-                }
-            }
-        }
-        if let Some(root) = &self.root_folder {
-            search_roots.push(root.clone());
-        }
-        for root in search_roots {
-            for candidate in [".venv", "venv", "env"] {
-                let py = root.join(candidate).join("Scripts").join("python.exe");
-                if py.is_file() {
-                    return py.to_string_lossy().to_string();
-                }
             }
         }
         "python".to_string()
@@ -1217,6 +1257,9 @@ impl EditorApp {
         };
         let path = self.open_tabs[idx].path.clone();
         let py_exe = self.resolve_python_exe(Some(&path));
+        if self.settings.term_clear_on_run {
+            self.terminal.output.clear();
+        }
         self.terminal.run_python_file(ctx, &py_exe, &path);
     }
 
@@ -1407,6 +1450,11 @@ impl EditorApp {
         if ctrl_d {
             self.duplicate_current_line();
         }
+        let shift_alt_f = ctx.input(|i| i.modifiers.shift && i.modifiers.alt && i.key_pressed(Key::F));
+        if shift_alt_f {
+            self.format_active_tab();
+            self.show_toast("Formatted");
+        }
         if alt_up {
             self.move_current_line(true);
         }
@@ -1529,7 +1577,7 @@ impl EditorApp {
         let panel_resp = egui::TopBottomPanel::top("title_bar")
             .exact_height(34.0)
             .show_separator_line(false)
-            .frame(Frame::none().fill(theme::BG_TITLE_BAR))
+            .frame(Frame::none().fill(theme::palette().bg_title_bar))
             .show(ctx, |ui| {
                 let full_rect = ui.max_rect();
 
@@ -1847,7 +1895,7 @@ impl EditorApp {
             .exact_width(48.0)
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::none().fill(theme::BG_TITLE_BAR))
+            .frame(Frame::none().fill(theme::palette().bg_title_bar))
             .show(ctx, |ui| {
                 ui.add_space(2.0);
                 ui.with_layout(Layout::top_down(Align::Center), |ui| {
@@ -2167,6 +2215,12 @@ impl EditorApp {
         }
 
         for item in items {
+            if !self.settings.show_hidden_files
+                && (item.name.starts_with('.')
+                    || matches!(item.name.as_str(), "venv" | "env" | "__pycache__"))
+            {
+                continue;
+            }
             // VS Code-style inline Rename input in place of the item row
             if let Some(ref action @ PendingAction::Rename(ref old)) = self.pending_action.clone() {
                 if *old == item.path {
@@ -2348,7 +2402,7 @@ impl EditorApp {
             .show_separator_line(false)
             .frame(
                 Frame::none()
-                    .fill(theme::BG_TITLE_BAR)
+                    .fill(theme::palette().bg_title_bar)
                     .inner_margin(Margin {
                         left: 2.0,
                         right: 3.0,
@@ -2360,7 +2414,7 @@ impl EditorApp {
                 let panel_outer = ui.max_rect();
                 let bubble_rect = ui.available_rect_before_wrap();
                 ui.painter()
-                    .rect_filled(bubble_rect, Rounding::same(8.0), theme::BG_SIDEBAR);
+                    .rect_filled(bubble_rect, Rounding::same(8.0), theme::palette().bg_sidebar);
                 ui.painter().rect_stroke(
                     bubble_rect,
                     Rounding::same(8.0),
@@ -4576,7 +4630,7 @@ impl EditorApp {
             .show_separator_line(false)
             .frame(
                 Frame::none()
-                    .fill(theme::BG_TITLE_BAR)
+                    .fill(theme::palette().bg_title_bar)
                     .inner_margin(Margin {
                         left: 3.0,
                         right: 6.0,
@@ -4588,7 +4642,7 @@ impl EditorApp {
                 let panel_outer = ui.max_rect();
                 let full_rect = ui.available_rect_before_wrap();
                 ui.painter()
-                    .rect_filled(full_rect, Rounding::same(8.0), theme::BG_TERMINAL);
+                    .rect_filled(full_rect, Rounding::same(8.0), theme::palette().bg_terminal);
                 ui.painter().rect_stroke(
                     full_rect,
                     Rounding::same(8.0),
@@ -4675,19 +4729,59 @@ impl EditorApp {
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if self.terminal.running && !self.terminal.show_problems {
-                                    let stop_btn = egui::Button::new(
-                                        RichText::new("Stop")
-                                            .size(11.0)
-                                            .color(theme::ACCENT_RED),
-                                    )
-                                    .fill(theme::BG_HOVER)
-                                    .rounding(Rounding::same(3.0));
-                                    if ui
-                                        .add(stop_btn)
-                                        .on_hover_text("Stop running process")
-                                        .clicked()
-                                    {
+                                    let draw_dbg_icon_btn = |ui: &mut egui::Ui, tip: &str, col: Color32, draw: fn(&egui::Painter, Pos2, Color32)| -> bool {
+                                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                                        if resp.hovered() {
+                                            ui.painter().rect_filled(r, Rounding::same(4.0), theme::BG_HOVER);
+                                        }
+                                        draw(ui.painter(), r.center(), col);
+                                        resp.on_hover_text(tip).clicked()
+                                    };
+                                    if draw_dbg_icon_btn(ui, "Stop (Ctrl+C)", theme::ACCENT_RED, |p, c, col| {
+                                        p.rect_filled(Rect::from_center_size(c, Vec2::splat(8.5)), Rounding::same(1.5), col);
+                                    }) {
                                         self.terminal.kill_running();
+                                    }
+                                    if self.terminal.debugging {
+                                        if draw_dbg_icon_btn(ui, "Local Variables", theme::ACCENT_BLUE, |p, c, col| {
+                                            p.text(c, Align2::CENTER_CENTER, "{}", FontId::monospace(11.5), col);
+                                        }) {
+                                            let cmd = "p {k: v for k, v in locals().items() if not k.startswith('__')}";
+                                            self.terminal.output.push_str(&format!("[pdb] {cmd}\n"));
+                                            self.terminal.send_stdin_line(cmd);
+                                        }
+                                        if draw_dbg_icon_btn(ui, "Step Into (s)", theme::TEXT_PRIMARY, |p, c, col| {
+                                            let s = Stroke::new(1.5_f32, col);
+                                            p.line_segment([Pos2::new(c.x, c.y - 5.0), Pos2::new(c.x, c.y + 3.0)], s);
+                                            p.line_segment([Pos2::new(c.x - 3.5, c.y - 0.5), Pos2::new(c.x, c.y + 3.0)], s);
+                                            p.line_segment([Pos2::new(c.x + 3.5, c.y - 0.5), Pos2::new(c.x, c.y + 3.0)], s);
+                                            p.circle_filled(Pos2::new(c.x, c.y + 5.5), 1.4, col);
+                                        }) {
+                                            self.terminal.output.push_str("[pdb] s\n");
+                                            self.terminal.send_stdin_line("s");
+                                        }
+                                        if draw_dbg_icon_btn(ui, "Step Over (n)", theme::TEXT_PRIMARY, |p, c, col| {
+                                            let s = Stroke::new(1.5_f32, col);
+                                            p.line_segment([Pos2::new(c.x - 4.5, c.y + 1.0), Pos2::new(c.x - 1.5, c.y - 3.5)], s);
+                                            p.line_segment([Pos2::new(c.x - 1.5, c.y - 3.5), Pos2::new(c.x + 2.5, c.y - 3.5)], s);
+                                            p.line_segment([Pos2::new(c.x + 2.5, c.y - 3.5), Pos2::new(c.x + 4.5, c.y + 1.0)], s);
+                                            p.line_segment([Pos2::new(c.x + 1.5, c.y + 0.5), Pos2::new(c.x + 4.5, c.y + 1.0)], s);
+                                            p.circle_filled(Pos2::new(c.x, c.y + 4.5), 1.4, col);
+                                        }) {
+                                            self.terminal.output.push_str("[pdb] n\n");
+                                            self.terminal.send_stdin_line("n");
+                                        }
+                                        if draw_dbg_icon_btn(ui, "Continue (c)", theme::ACCENT_GREEN, |p, c, col| {
+                                            let pts = vec![
+                                                Pos2::new(c.x - 3.5, c.y - 5.0),
+                                                Pos2::new(c.x + 5.0, c.y),
+                                                Pos2::new(c.x - 3.5, c.y + 5.0),
+                                            ];
+                                            p.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+                                        }) {
+                                            self.terminal.output.push_str("[pdb] c\n");
+                                            self.terminal.send_stdin_line("c");
+                                        }
                                     }
                                     ui.add_space(6.0);
                                     let (sp_rect, _) =
@@ -4742,39 +4836,39 @@ impl EditorApp {
                                             .filter(|e| e.kind == EnvKind::Venv)
                                             .map(|e| PathBuf::from(&e.path))
                                     });
-                                if self.terminal.activated_env.is_some() {
-                                    let btn = egui::Button::new(
-                                        RichText::new("Deactivate")
-                                            .size(11.0)
-                                            .color(theme::ACCENT_YELLOW),
-                                    )
-                                    .fill(theme::BG_HOVER)
-                                    .rounding(Rounding::same(3.0));
-                                    if ui.add(btn).clicked() {
-                                        self.terminal.deactivate_env();
+                                let env_active = self.terminal.activated_env.is_some();
+                                if env_active || env_to_activate.is_some() {
+                                    let (ar, aresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                                    if aresp.hovered() {
+                                        ui.painter().rect_filled(ar, Rounding::same(4.0), theme::BG_HOVER);
                                     }
-                                } else if let Some(env_path) = env_to_activate {
-                                    let btn = egui::Button::new(
-                                        RichText::new("Activate Env")
-                                            .size(11.0)
-                                            .color(theme::ACCENT_BLUE),
-                                    )
-                                    .fill(theme::BG_HOVER)
-                                    .rounding(Rounding::same(3.0));
-                                    if ui
-                                        .add(btn)
-                                        .on_hover_text("Activate project venv in terminal")
-                                        .clicked()
-                                    {
-                                        self.terminal.activate_env(ctx, &env_path);
-                                        if let Some(found) = self
-                                            .python_mgr
-                                            .venv_envs
-                                            .iter()
-                                            .find(|e| Path::new(&e.path) == env_path.as_path())
-                                            .cloned()
-                                        {
-                                            self.python_mgr.active_env = Some(found);
+                                    let acol = if env_active {
+                                        theme::ACCENT_GREEN
+                                    } else if aresp.hovered() {
+                                        theme::TEXT_BRIGHT
+                                    } else {
+                                        theme::TEXT_MUTED
+                                    };
+                                    icons::draw_python_icon(ui, ar.center(), acol);
+                                    let tip = if env_active {
+                                        "Deactivate venv in terminal"
+                                    } else {
+                                        "Activate project venv in terminal"
+                                    };
+                                    if aresp.on_hover_text(tip).clicked() {
+                                        if env_active {
+                                            self.terminal.deactivate_env();
+                                        } else if let Some(env_path) = env_to_activate {
+                                            self.terminal.activate_env(ctx, &env_path);
+                                            if let Some(found) = self
+                                                .python_mgr
+                                                .venv_envs
+                                                .iter()
+                                                .find(|e| Path::new(&e.path) == env_path.as_path())
+                                                .cloned()
+                                            {
+                                                self.python_mgr.active_env = Some(found);
+                                            }
                                         }
                                     }
                                 }
@@ -4990,9 +5084,10 @@ impl EditorApp {
                                     self.terminal.ac_index = 0;
                                 }
 
-                                let show_term_ac = (output.response.has_focus()
-                                    || term_tab
-                                    || (term_ac_open && pointer_on_ac))
+                                let show_term_ac = self.settings.term_autocomplete
+                                    && (output.response.has_focus()
+                                        || term_tab
+                                        || (term_ac_open && pointer_on_ac))
                                     && !self.terminal.ac_dismissed;
 
                                 if show_term_ac {
@@ -5194,7 +5289,7 @@ impl EditorApp {
         egui::TopBottomPanel::bottom("status_bar")
             .exact_height(24.0)
             .show_separator_line(false)
-            .frame(Frame::none().fill(theme::BG_STATUS_BAR))
+            .frame(Frame::none().fill(theme::palette().bg_status_bar))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add_space(10.0);
@@ -5467,7 +5562,7 @@ impl EditorApp {
         egui::CentralPanel::default()
             .frame(
                 Frame::none()
-                    .fill(theme::BG_TITLE_BAR)
+                    .fill(theme::palette().bg_title_bar)
                     .inner_margin(Margin {
                         left: left_gap,
                         right: right_gap,
@@ -5478,7 +5573,7 @@ impl EditorApp {
             .show(ctx, |ui| {
                 let bubble_rect = ui.available_rect_before_wrap();
                 ui.painter()
-                    .rect_filled(bubble_rect, Rounding::same(8.0), theme::BG_EDITOR);
+                    .rect_filled(bubble_rect, Rounding::same(8.0), theme::palette().bg_editor);
                 ui.painter().rect_stroke(
                     bubble_rect,
                     Rounding::same(8.0),
@@ -5535,7 +5630,7 @@ impl EditorApp {
                     se: 0.0,
                 };
                 ui.painter()
-                    .rect_filled(bar_rect, top_round, theme::BG_TAB_BAR);
+                    .rect_filled(bar_rect, top_round, theme::palette().bg_tab_bar);
                 draw_single_border_line(
                     ui.painter(),
                     bar_rect.left_bottom(),
@@ -5563,7 +5658,7 @@ impl EditorApp {
                                         Sense::click(),
                                     );
                                     let bg = if is_active {
-                                        theme::BG_EDITOR
+                                        theme::palette().bg_editor
                                     } else if tresp.hovered() {
                                         theme::BG_HOVER
                                     } else {
@@ -5588,7 +5683,7 @@ impl EditorApp {
                                                 Pos2::new(tr.right(), tr.bottom() + 1.0),
                                             ),
                                             Rounding::ZERO,
-                                            theme::BG_EDITOR,
+                                            theme::palette().bg_editor,
                                         );
                                     }
                                     draw_single_border_line(
@@ -5685,7 +5780,7 @@ impl EditorApp {
                         Vec2::new(ui.available_width(), 25.0),
                     );
                     ui.painter()
-                        .rect_filled(bc_rect, Rounding::ZERO, theme::BG_EDITOR);
+                        .rect_filled(bc_rect, Rounding::ZERO, theme::palette().bg_editor);
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bc_rect), |ui| {
                         ui.horizontal_centered(|ui| {
                             ui.add_space(12.0);
@@ -5736,14 +5831,74 @@ impl EditorApp {
                                     .and_then(|e| e.to_str())
                                     .map(|e| e.eq_ignore_ascii_case("py"))
                                     .unwrap_or(false);
-                                if is_py
-                                    && Self::small_icon_btn(
+                                if is_py {
+                                    if Self::small_icon_btn(
                                         ui,
                                         "Run Python File in Terminal",
                                         icons::draw_play_icon,
-                                    )
-                                {
-                                    run = true;
+                                    ) {
+                                        run = true;
+                                    }
+                                    let (dr, dresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                                    if dresp.hovered() {
+                                        ui.painter().rect_filled(dr, Rounding::same(4.0), theme::BG_HOVER);
+                                    }
+                                    let dcol = if dresp.hovered() { theme::TEXT_BRIGHT } else { theme::ACCENT_YELLOW };
+                                    let c = dr.center();
+                                    let p = ui.painter();
+                                    let s = Stroke::new(1.15_f32, dcol);
+                                    p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, 1.0), Vec2::new(6.2, 7.6)), Rounding::same(3.0), s);
+                                    p.line_segment([c + Vec2::new(-3.0, -3.0), c + Vec2::new(-4.8, -5.0)], s);
+                                    p.line_segment([c + Vec2::new(3.0, -3.0), c + Vec2::new(4.8, -5.0)], s);
+                                    p.line_segment([c + Vec2::new(-3.2, 0.5), c + Vec2::new(-5.5, 0.5)], s);
+                                    p.line_segment([c + Vec2::new(3.2, 0.5), c + Vec2::new(5.5, 0.5)], s);
+                                    p.line_segment([c + Vec2::new(-3.0, 3.2), c + Vec2::new(-5.0, 4.6)], s);
+                                    p.line_segment([c + Vec2::new(3.0, 3.2), c + Vec2::new(5.0, 4.6)], s);
+                                    if dresp.on_hover_text("Debug Python File (pdb)").clicked() {
+                                        run = false;
+                                        ctx.data_mut(|d| d.insert_temp(Id::new("trigger_debug_py"), true));
+                                    }
+                                    if tab.content.contains("# %%")
+                                        && ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("Run Cell")
+                                                        .size(11.0)
+                                                        .color(theme::ACCENT_GREEN),
+                                                )
+                                                .fill(theme::BG_HOVER)
+                                                .rounding(Rounding::same(3.0)),
+                                            )
+                                            .on_hover_text("Run current # %% cell in Terminal")
+                                            .clicked()
+                                    {
+                                        ctx.data_mut(|d| d.insert_temp(Id::new("trigger_run_cell"), true));
+                                    }
+                                    let is_test_file = tab
+                                        .path
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .is_some_and(|n| {
+                                            let l = n.to_lowercase();
+                                            (l.starts_with("test_") && l.ends_with(".py"))
+                                                || l.ends_with("_test.py")
+                                        });
+                                    if is_test_file
+                                        && ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("Test")
+                                                        .size(11.0)
+                                                        .color(theme::ACCENT_BLUE),
+                                                )
+                                                .fill(theme::BG_HOVER)
+                                                .rounding(Rounding::same(3.0)),
+                                            )
+                                            .on_hover_text("Run pytest on this file")
+                                            .clicked()
+                                    {
+                                        ctx.data_mut(|d| d.insert_temp(Id::new("trigger_pytest"), true));
+                                    }
                                 }
                             });
                         });
@@ -5752,6 +5907,86 @@ impl EditorApp {
                 };
                 if run_clicked {
                     self.run_active_python_file(ctx);
+                } else if ctx.data(|d| d.get_temp::<bool>(Id::new("trigger_debug_py")).unwrap_or(false)) {
+                    ctx.data_mut(|d| d.remove::<bool>(Id::new("trigger_debug_py")));
+                    self.terminal_width = self.terminal_width.max(420.0);
+                    self.save_active_tab();
+                    if let Some(tab) = self.active_tab_idx.and_then(|i| self.open_tabs.get(i)) {
+                        let path = tab.path.clone();
+                        let bps: Vec<usize> = self
+                            .breakpoints
+                            .get(&path)
+                            .map(|s| s.iter().copied().collect())
+                            .unwrap_or_default();
+                        let py_exe = self
+                            .terminal
+                            .activated_env
+                            .as_ref()
+                            .map(|e| e.join("Scripts").join("python.exe"))
+                            .filter(|p| p.is_file())
+                            .map(|p| p.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "python".to_string());
+                        if self.settings.term_clear_on_run {
+                            self.terminal.output.clear();
+                        }
+                        self.terminal.debug_python_file(ctx, &py_exe, &path, &bps);
+                    }
+                } else if ctx.data(|d| d.get_temp::<bool>(Id::new("trigger_run_cell")).unwrap_or(false)) {
+                    ctx.data_mut(|d| d.remove::<bool>(Id::new("trigger_run_cell")));
+                    if let Some(tab) = self.active_tab_idx.and_then(|i| self.open_tabs.get(i)) {
+                        let lines: Vec<&str> = tab.content.split('\n').collect();
+                        let cur = tab.cursor_line.saturating_sub(1).min(lines.len().saturating_sub(1));
+                        let mut start = 0usize;
+                        for i in (0..=cur).rev() {
+                            if lines[i].trim_start().starts_with("# %%") {
+                                start = i + 1;
+                                break;
+                            }
+                        }
+                        let mut end = lines.len();
+                        for i in (cur + 1)..lines.len() {
+                            if lines[i].trim_start().starts_with("# %%") {
+                                end = i;
+                                break;
+                            }
+                        }
+                        let cell_code = lines[start..end].join("\n");
+                        let tmp_cell = std::env::temp_dir().join("editor_cell_run.py");
+                        if fs::write(&tmp_cell, cell_code).is_ok() {
+                            let py_exe = self
+                                .terminal
+                                .activated_env
+                                .as_ref()
+                                .map(|e| e.join("Scripts").join("python.exe"))
+                                .filter(|p| p.is_file())
+                                .map(|p| p.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "python".to_string());
+                            if self.settings.term_clear_on_run {
+                                self.terminal.output.clear();
+                            }
+                            self.terminal.run_python_file(ctx, &py_exe, &tmp_cell);
+                        }
+                    }
+                } else if ctx.data(|d| d.get_temp::<bool>(Id::new("trigger_pytest")).unwrap_or(false)) {
+                    ctx.data_mut(|d| d.remove::<bool>(Id::new("trigger_pytest")));
+                    self.save_active_tab();
+                    if let Some(tab) = self.active_tab_idx.and_then(|i| self.open_tabs.get(i)) {
+                        let path = tab.path.clone();
+                        let py_exe = self
+                            .terminal
+                            .activated_env
+                            .as_ref()
+                            .map(|e| e.join("Scripts").join("python.exe"))
+                            .filter(|p| p.is_file())
+                            .map(|p| p.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "python".to_string());
+                        self.terminal.open = true;
+                        self.terminal.show_problems = false;
+                        self.terminal.run_raw(
+                            ctx,
+                            format!("\"{py_exe}\" -m pytest \"{}\" -v", path.display()),
+                        );
+                    }
                 }
 
                 // 3. Code Editor Surface (Indent guides + Matching brackets + Line numbers + Find bar)
@@ -5764,6 +5999,7 @@ impl EditorApp {
                 let match_brackets_on = self.settings.match_brackets;
                 let word_wrap_on = self.settings.word_wrap;
                 let diag_enabled = self.settings.diagnostics_enabled;
+                let hover_docs_on = self.settings.show_hover_docs;
                 let tab = &mut self.open_tabs[active_idx];
                 let gutter_w = if show_ln {
                     (tab.cached_line_count.to_string().len().max(2) as f32 * 8.5 + 24.0).max(46.0)
@@ -5794,6 +6030,7 @@ impl EditorApp {
                 }
 
                 let mut ac_now_open = false;
+                let mut goto_def_target: Option<(PathBuf, usize)> = None;
                 Frame::none()
                     .inner_margin(Margin {
                         left: 0.0,
@@ -5815,8 +6052,19 @@ impl EditorApp {
                             ui.spacing_mut().item_spacing = Vec2::ZERO;
                             let total_h =
                                 (tab.cached_line_count as f32 * line_height + 240.0).max(400.0);
-                            let (gutter_rect, _) =
-                                ui.allocate_exact_size(Vec2::new(gutter_w, total_h), Sense::hover());
+                            let (gutter_rect, gutter_resp) =
+                                ui.allocate_exact_size(Vec2::new(gutter_w, total_h), Sense::click());
+                            if gutter_resp.clicked() {
+                                if let Some(pos) = gutter_resp.interact_pointer_pos() {
+                                    let clicked_ln = (((pos.y - start_pos.y) / line_height).floor() as usize) + 1;
+                                    if clicked_ln >= 1 && clicked_ln <= tab.cached_line_count {
+                                        let set = self.breakpoints.entry(tab.path.clone()).or_default();
+                                        if !set.remove(&clicked_ln) {
+                                            set.insert(clicked_ln);
+                                        }
+                                    }
+                                }
+                            }
 
                             // Draw active line highlight behind TextEdit later using background layer?
                             // Use a layer order below Foreground: paint line bg before TextEdit!
@@ -5827,7 +6075,7 @@ impl EditorApp {
                                 Vec2::new(total_w.max(edit_w + gutter_w + 12.0), line_height),
                             );
                             ui.painter()
-                                .rect_filled(highlight_rect, Rounding::ZERO, theme::BG_EDITOR_ACTIVE_LINE);
+                                .rect_filled(highlight_rect, Rounding::ZERO, theme::palette().bg_editor_active_line);
 
                             // Paint ONLY visible line numbers + diagnostic dots
                             let active_diags: Vec<(usize, usize, Severity, String)> = self
@@ -5845,12 +6093,32 @@ impl EditorApp {
                             for ln in first_vis..last_vis {
                                 let line_no = ln + 1;
                                 let y = start_pos.y + ln as f32 * line_height + line_height * 0.5;
+                                if self
+                                    .breakpoints
+                                    .get(&tab.path)
+                                    .is_some_and(|s| s.contains(&line_no))
+                                {
+                                    ui.painter().circle_filled(
+                                        Pos2::new(gutter_rect.left() + 8.0, y),
+                                        4.2,
+                                        theme::ACCENT_RED,
+                                    );
+                                }
                                 let line_diag = active_diags.iter().find(|d| d.0 == line_no);
                                 if let Some((_, _, sev, msg)) = line_diag {
                                     let dcol = match sev {
                                         Severity::Error => theme::ACCENT_RED,
                                         Severity::Warning => theme::ACCENT_YELLOW,
                                     };
+                                    // Inline error/warning underline (squiggle indicator)
+                                    let uy = start_pos.y + (ln + 1) as f32 * line_height - 2.0;
+                                    ui.painter().line_segment(
+                                        [
+                                            Pos2::new(gutter_rect.right() + 6.0, uy),
+                                            Pos2::new(gutter_rect.right() + 180.0, uy),
+                                        ],
+                                        Stroke::new(1.5_f32, dcol),
+                                    );
                                     let dot_pos = Pos2::new(gutter_rect.left() + 8.0, y);
                                     ui.painter().circle_filled(dot_pos, 3.2, dcol);
                                     let dot_hit = Rect::from_center_size(
@@ -5884,7 +6152,11 @@ impl EditorApp {
 
                             ui.add_space(6.0);
 
-                            let wrap_w = if word_wrap_on { edit_w } else { f32::INFINITY };
+                            let wrap_w = if word_wrap_on {
+                                (clip.width() - gutter_w - 18.0).max(160.0)
+                            } else {
+                                f32::INFINITY
+                            };
                             let glyph_w = ui
                                 .fonts(|f| f.glyph_width(&FontId::monospace(font_size), 'M'))
                                 .max(font_size * 0.55);
@@ -5947,6 +6219,97 @@ impl EditorApp {
                                 ));
                                 output.state.clone().store(ctx, edit_id);
                                 output.response.request_focus();
+                            }
+
+                            let word_at_char = |text: &str, cidx: usize| -> String {
+                                let chars: Vec<char> = text.chars().collect();
+                                if chars.is_empty() {
+                                    return String::new();
+                                }
+                                let mut i = cidx.min(chars.len().saturating_sub(1));
+                                let is_id = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                                if !is_id(chars[i]) && i > 0 && is_id(chars[i - 1]) {
+                                    i -= 1;
+                                }
+                                if !is_id(chars[i]) {
+                                    return String::new();
+                                }
+                                let mut lo = i;
+                                while lo > 0 && is_id(chars[lo - 1]) {
+                                    lo -= 1;
+                                }
+                                let mut hi = i + 1;
+                                while hi < chars.len() && is_id(chars[hi]) {
+                                    hi += 1;
+                                }
+                                chars[lo..hi].iter().collect()
+                            };
+
+                            if output.response.hovered() {
+                                if let Some(ptr) = ctx.input(|i| i.pointer.hover_pos()) {
+                                    let rel = ptr - output.galley_pos;
+                                    let cc = output.galley.cursor_from_pos(rel).ccursor;
+                                    let w = word_at_char(&tab.content, cc.index);
+                                    if !w.is_empty() {
+                                        if hover_docs_on {
+                                            // Only show hover docs when the call/format is not already complete
+                                            let line_start = tab.content.chars().take(cc.index).collect::<String>()
+                                                .rfind('\n').map(|i| i + 1).unwrap_or(0);
+                                            let rest_of_line = tab.content.get(line_start..).unwrap_or("")
+                                                .split('\n').next().unwrap_or("");
+                                            let already_complete = rest_of_line.contains(&format!("{w}("))
+                                                && rest_of_line.contains(')');
+                                            if !already_complete {
+                                                if let Some(doc) = syntax::hover_doc(&w, &tab.content) {
+                                                    let (sig, desc) = doc.split_once('\n').unwrap_or((&doc, ""));
+                                                    egui::show_tooltip(
+                                                        ctx,
+                                                        output.response.layer_id,
+                                                        Id::new("py_hover_doc"),
+                                                        |ui| {
+                                                            ui.set_max_width(360.0);
+                                                            ui.horizontal_wrapped(|ui| {
+                                                                ui.spacing_mut().item_spacing.x = 0.0;
+                                                                if let Some((fname, params)) = sig.split_once('(') {
+                                                                    ui.label(RichText::new(fname).font(FontId::monospace(12.2)).color(theme::ACCENT_BLUE).strong());
+                                                                    ui.label(RichText::new(format!("({params}")).font(FontId::monospace(12.0)).color(theme::ACCENT_YELLOW));
+                                                                } else {
+                                                                    ui.label(RichText::new(sig).font(FontId::monospace(12.0)).color(theme::ACCENT_BLUE));
+                                                                }
+                                                            });
+                                                            if !desc.is_empty() {
+                                                                ui.add_space(3.0);
+                                                                ui.label(RichText::new(desc).size(11.4).color(theme::TEXT_MUTED));
+                                                            }
+                                                        },
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        if ctx.input(|i| i.modifiers.ctrl && i.pointer.primary_clicked()) {
+                                            goto_def_target = syntax::find_definition(
+                                                &w,
+                                                &tab.content,
+                                                &tab.path,
+                                                self.root_folder.as_deref(),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            if goto_def_target.is_none()
+                                && output.response.has_focus()
+                                && ctx.input(|i| i.key_pressed(Key::F12))
+                            {
+                                if let Some(cr) = output.state.cursor.char_range() {
+                                    let w = word_at_char(&tab.content, cr.primary.index);
+                                    goto_def_target = syntax::find_definition(
+                                        &w,
+                                        &tab.content,
+                                        &tab.path,
+                                        self.root_folder.as_deref(),
+                                    );
+                                }
                             }
 
                             if output.response.changed() {
@@ -6212,13 +6575,10 @@ impl EditorApp {
                                                 r.left_top(),
                                                 Vec2::new(glyph_w + 1.0, line_height - 1.0),
                                             );
-                                            ui.painter().rect_stroke(
+                                            ui.painter().rect_filled(
                                                 box_r,
                                                 Rounding::same(2.0),
-                                                Stroke::new(
-                                                    1.0_f32,
-                                                    Color32::from_rgb(136, 136, 120),
-                                                ),
+                                                Color32::from_rgba_unmultiplied(210, 210, 190, 42),
                                             );
                                         }
                                     }
@@ -6489,6 +6849,10 @@ impl EditorApp {
                 });
 
                 ctx.data_mut(|d| d.insert_temp(popup_id, ac_now_open));
+                if let Some((def_path, def_line)) = goto_def_target {
+                    self.load_file(&def_path);
+                    self.pending_jump_line = Some(def_line);
+                }
                 });
             });
     }
@@ -6821,7 +7185,11 @@ impl eframe::App for EditorApp {
                 self.settings.accent_color(),
             );
             ctx.data_mut(|d| d.insert_temp(Id::new("applied_theme_key"), theme_key));
+            if prev_theme_key.is_some() {
+                self.settings.save();
+            }
         }
+        self.terminal.shell = self.settings.term_shell.clone();
         self.poll_background(ctx);
         self.handle_global_shortcuts(ctx);
         self.handle_window_resize_edges(ctx);
@@ -6845,7 +7213,70 @@ impl eframe::App for EditorApp {
             self.save_all_tabs();
         }
         self.settings.save();
+        self.save_session();
         save_window_state();
+    }
+}
+
+impl EditorApp {
+    fn session_path() -> Option<PathBuf> {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let dir = PathBuf::from(appdata).join("Editor");
+            let _ = fs::create_dir_all(&dir);
+            return Some(dir.join("session.txt"));
+        }
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("session.txt")))
+    }
+
+    fn save_session(&self) {
+        let Some(path) = Self::session_path() else {
+            return;
+        };
+        let mut out = String::new();
+        if let Some(root) = &self.root_folder {
+            out.push_str(&format!("root={}\n", root.display()));
+        }
+        if let Some(idx) = self.active_tab_idx {
+            out.push_str(&format!("active={idx}\n"));
+        }
+        for tab in &self.open_tabs {
+            out.push_str(&format!("tab={}\n", tab.path.display()));
+        }
+        let _ = fs::write(path, out);
+    }
+
+    fn load_session(&mut self) {
+        let Some(path) = Self::session_path() else {
+            return;
+        };
+        let Ok(content) = fs::read_to_string(path) else {
+            return;
+        };
+        let mut active_idx: Option<usize> = None;
+        for line in content.lines() {
+            if let Some(r) = line.strip_prefix("root=") {
+                let p = PathBuf::from(r.trim());
+                if p.is_dir() {
+                    self.expanded_dirs.insert(p.clone());
+                    self.terminal.set_cwd(&p);
+                    self.root_folder = Some(p);
+                }
+            } else if let Some(a) = line.strip_prefix("active=") {
+                active_idx = a.trim().parse::<usize>().ok();
+            } else if let Some(t) = line.strip_prefix("tab=") {
+                let p = PathBuf::from(t.trim());
+                if p.is_file() {
+                    self.load_file(&p);
+                }
+            }
+        }
+        if let Some(i) = active_idx {
+            if i < self.open_tabs.len() {
+                self.active_tab_idx = Some(i);
+            }
+        }
     }
 }
 
@@ -6931,7 +7362,9 @@ pub fn run() {
         options,
         Box::new(|cc| {
             theme::apply_theme(&cc.egui_ctx);
-            Ok(Box::new(EditorApp::default()))
+            let mut app = EditorApp::default();
+            app.load_session();
+            Ok(Box::new(app))
         }),
     )
     .expect("Failed to run Editor");

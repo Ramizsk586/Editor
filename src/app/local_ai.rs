@@ -768,22 +768,61 @@ impl LocalAiManager {
     pub fn stop_server(&mut self) {
         match self.config.backend {
             LocalBackend::LmStudio => {
-                if let (Some(lms), Some(m)) =
-                    (self.detected.lms_exe.clone(), self.loaded_model.clone())
-                {
-                    let key = m.model_key;
-                    self.push_log(format!("[LM Studio] Unloading '{key}'..."));
-                    thread::spawn(move || {
-                        let _ = silent_command(&lms).args(["unload", &key]).output();
-                    });
-                }
-            }
-            _ => {
+                let lms_opt = self.detected.lms_exe.clone().or_else(detect_lms_exe);
+                let key_opt = self.loaded_model.as_ref().map(|m| m.model_key.clone());
+                self.push_log("[LM Studio] Unloading model and ending LM Studio task...".to_string());
                 if let Some(mut ch) = self.child.take() {
                     let _ = ch.kill();
                     let _ = ch.wait();
-                    self.push_log("[Server] Stopped.".to_string());
                 }
+                thread::spawn(move || {
+                    if let Some(lms) = lms_opt {
+                        if let Some(key) = key_opt {
+                            let _ = silent_command(&lms).args(["unload", &key]).output();
+                        } else {
+                            let _ = silent_command(&lms).args(["unload", "--all"]).output();
+                        }
+                        let _ = silent_command(&lms).args(["server", "stop"]).output();
+                    }
+                    let _ = silent_command("taskkill")
+                        .args(["/F", "/IM", "LM Studio.exe", "/T"])
+                        .output();
+                    let _ = silent_command("taskkill")
+                        .args(["/F", "/IM", "lms.exe", "/T"])
+                        .output();
+                });
+            }
+            LocalBackend::Ollama => {
+                let ollama_opt = self.detected.ollama_exe.clone().or_else(detect_ollama_exe);
+                let key_opt = self.loaded_model.as_ref().map(|m| m.model_key.clone());
+                self.push_log("[Ollama] Unloading model and ending Ollama task...".to_string());
+                if let Some(mut ch) = self.child.take() {
+                    let _ = ch.kill();
+                    let _ = ch.wait();
+                }
+                thread::spawn(move || {
+                    if let (Some(ollama), Some(key)) = (ollama_opt, key_opt) {
+                        let _ = silent_command(&ollama).args(["stop", &key]).output();
+                    }
+                    let _ = silent_command("taskkill")
+                        .args(["/F", "/IM", "ollama.exe", "/T"])
+                        .output();
+                    let _ = silent_command("taskkill")
+                        .args(["/F", "/IM", "ollama app.exe", "/T"])
+                        .output();
+                });
+            }
+            LocalBackend::LlamaCpp => {
+                self.push_log("[llama.cpp] Stopping server and freeing RAM...".to_string());
+                if let Some(mut ch) = self.child.take() {
+                    let _ = ch.kill();
+                    let _ = ch.wait();
+                }
+                thread::spawn(|| {
+                    let _ = silent_command("taskkill")
+                        .args(["/F", "/IM", "llama-server.exe", "/T"])
+                        .output();
+                });
             }
         }
         self.log_rx = None;
