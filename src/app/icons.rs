@@ -832,21 +832,65 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
 
     match ext.as_str() {
         "ipynb" => {
-            // Jupyter-style notebook icon: orange open ring + subtle orbital dots
-            let orange = Color32::from_rgb(243, 118, 38);
-            let dim_gray = Color32::from_rgb(160, 160, 155);
-            let mut top_arc = Vec::with_capacity(9);
-            let mut bot_arc = Vec::with_capacity(9);
-            for i in 0..=8 {
-                let a = std::f32::consts::PI * (0.12 + 0.76 * (i as f32 / 8.0));
-                top_arc.push(Pos2::new(center.x + a.cos() * 4.8, center.y - a.sin() * 3.8));
-                bot_arc.push(Pos2::new(center.x + a.cos() * 4.8, center.y + a.sin() * 3.8));
+            // Improved Jupyter notebook icon: elegant blue cover with ruled lines
+            let nb_blue = Color32::from_rgb(33, 150, 243);
+            let nb_light_blue = Color32::from_rgb(200, 220, 255);
+            let ruled_gray = Color32::from_rgb(180, 180, 180);
+            let paper_warm = Color32::from_rgb(255, 245, 220);
+
+            // Notebook cover spine (left side) - blue accent
+            p.rect_filled(
+                Rect::from_center_size(center + Vec2::new(-4.5, 0.0), Vec2::new(3.5, 9.0)),
+                Rounding::same(0.8),
+                nb_blue,
+            );
+
+            // Notebook cover front (right side) - light blue
+            p.rect_filled(
+                Rect::from_center_size(center + Vec2::new(1.0, 0.0), Vec2::new(5.5, 9.0)),
+                Rounding::same(0.8),
+                nb_light_blue,
+            );
+
+            // Spine stitching holes
+            let spine_col = Color32::from_rgb(25, 80, 140);
+            for i in 0..5u32 {
+                let y = -2.0 + (i as f32) * 2.2;
+                p.circle_filled(center + Vec2::new(-4.65, y), 0.35, spine_col);
             }
-            p.add(egui::Shape::line(top_arc, Stroke::new(1.6_f32, orange)));
-            p.add(egui::Shape::line(bot_arc, Stroke::new(1.6_f32, orange)));
-            p.circle_filled(center + Vec2::new(4.1, -4.4), 1.35, dim_gray);
-            p.circle_filled(center + Vec2::new(-4.3, 4.1), 1.25, dim_gray);
-            p.circle_filled(center + Vec2::new(-4.6, -2.9), 0.95, dim_gray);
+
+            // Ruled lines inside the notebook
+            let line_col = Color32::from_rgb(200, 200, 200);
+            let line_width = 1.0_f32;
+            for line_idx in 0..=5u32 {
+                let y_offset = -3.5 + (line_idx as f32) * 1.9;
+                // Left rule line (dashed style with small gaps)
+                p.line_segment([
+                    center + Vec2::new(-5.0, y_offset),
+                    center + Vec2::new(-1.5, y_offset),
+                ], Stroke::new(line_width, line_col));
+                // Right rule line
+                p.line_segment([
+                    center + Vec2::new(1.5, y_offset),
+                    center + Vec2::new(5.0, y_offset),
+                ], Stroke::new(line_width, line_col));
+            }
+
+            // Top margin line
+            p.line_segment([
+                center + Vec2::new(-5.0, -4.5),
+                center + Vec2::new(5.0, -4.5),
+            ], Stroke::new(1.2_f32, ruled_gray));
+
+            // Small decorative dot near top-right of cover
+            p.circle_filled(center + Vec2::new(4.8, -0.8), 0.4, ruled_gray);
+
+            // Subtle shadow/giveaway effect at bottom-right
+            p.rect_filled(
+                Rect::from_center_size(center + Vec2::new(6.8, -1.5), Vec2::new(2.5, 1.8)),
+                Rounding::same(0.5),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 30),
+            );
         }
         "py" | "pyw" | "pyi" => {
             // Dual-snake Python icon

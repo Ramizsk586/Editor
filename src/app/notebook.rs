@@ -47,12 +47,21 @@ pub struct NotebookCell {
     pub running: bool,
 }
 
-struct KernelMsg {
-    cell_id: u64,
-    stdout: String,
-    stderr: String,
-    result: Option<String>,
-    error: Option<(String, String, String)>,
+enum KernelMsg {
+    Stream {
+        cell_id: u64,
+        name: String,
+        text: String,
+    },
+    InputRequest {
+        cell_id: u64,
+        prompt: String,
+    },
+    Done {
+        cell_id: u64,
+        result: Option<String>,
+        error: Option<(String, String, String)>,
+    },
 }
 
 struct NotebookKernel {
@@ -63,30 +72,68 @@ struct NotebookKernel {
 }
 
 const KERNEL_BOOTSTRAP: &str = r#"
-import ast, io, json, sys, traceback, contextlib
+import ast, builtins, io, json, sys, traceback, contextlib
 
+_real_stdin = sys.stdin
+_real_stdout = sys.stdout
 _ns = {"__name__": "__main__"}
+_active_cid = 0
+
+def _send(obj):
+    _real_stdout.write(json.dumps(obj) + "\n")
+    _real_stdout.flush()
+
+class _StreamWriter:
+    def __init__(self, name):
+        self._name = name
+    def write(self, s):
+        if s:
+            _send({"type": "stream", "id": _active_cid, "name": self._name, "text": str(s)})
+        return len(s)
+    def flush(self):
+        pass
+    def isatty(self):
+        return False
+
+def _nb_input(prompt=""):
+    if prompt:
+        _send({"type": "stream", "id": _active_cid, "name": "stdout", "text": str(prompt)})
+    _send({"type": "input_request", "id": _active_cid, "prompt": str(prompt)})
+    line = _real_stdin.readline()
+    if not line:
+        raise EOFError("Kernel stdin closed")
+    try:
+        msg = json.loads(line)
+        val = str(msg.get("value", ""))
+    except Exception:
+        val = line.rstrip("\r\n")
+    _send({"type": "stream", "id": _active_cid, "name": "stdout", "text": val + "\n"})
+    return val
+
+builtins.input = _nb_input
 
 while True:
-    line = sys.stdin.readline()
+    line = _real_stdin.readline()
     if not line:
         break
     try:
         req = json.loads(line)
     except Exception:
         continue
-    cid = req.get("id", 0)
+    if req.get("type") not in (None, "execute"):
+        continue
+    _active_cid = req.get("id", 0)
     code = req.get("code", "")
-    out_buf = io.StringIO()
-    err_buf = io.StringIO()
     result = None
     err_obj = None
+    out_w = _StreamWriter("stdout")
+    err_w = _StreamWriter("stderr")
     try:
         tree = ast.parse(code, filename="<cell>", mode="exec")
         last_expr = None
         if tree.body and isinstance(tree.body[-1], ast.Expr):
             last_expr = ast.Expression(tree.body.pop().value)
-        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+        with contextlib.redirect_stdout(out_w), contextlib.redirect_stderr(err_w):
             if tree.body:
                 exec(compile(tree, "<cell>", "exec"), _ns)
             if last_expr is not None:
@@ -97,15 +144,12 @@ while True:
     except BaseException as e:
         tb = traceback.format_exc()
         err_obj = [type(e).__name__, str(e), tb]
-    resp = {
-        "id": cid,
-        "stdout": out_buf.getvalue(),
-        "stderr": err_buf.getvalue(),
+    _send({
+        "type": "done",
+        "id": _active_cid,
         "result": result,
         "error": err_obj,
-    }
-    sys.stdout.write(json.dumps(resp) + "\n")
-    sys.stdout.flush()
+    })
 "#;
 
 impl NotebookKernel {
@@ -143,42 +187,55 @@ impl NotebookKernel {
             let reader = BufReader::new(stdout);
             for line in reader.lines().map_while(Result::ok) {
                 if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    let msg_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("done");
                     let cell_id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
-                    let stdout_s = v
-                        .get("stdout")
-                        .and_then(|x| x.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let stderr_s = v
-                        .get("stderr")
-                        .and_then(|x| x.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let result = v
-                        .get("result")
-                        .and_then(|x| x.as_str())
-                        .map(|s| s.to_string());
-                    let error = v.get("error").and_then(|e| e.as_array()).and_then(|arr| {
-                        if arr.len() >= 3 {
-                            Some((
-                                arr[0].as_str().unwrap_or("Error").to_string(),
-                                arr[1].as_str().unwrap_or("").to_string(),
-                                arr[2].as_str().unwrap_or("").to_string(),
-                            ))
-                        } else {
-                            None
+                    let parsed = match msg_type {
+                        "stream" => {
+                            let name = v
+                                .get("name")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("stdout")
+                                .to_string();
+                            let text = v
+                                .get("text")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            KernelMsg::Stream { cell_id, name, text }
                         }
-                    });
-                    if tx
-                        .send(KernelMsg {
-                            cell_id,
-                            stdout: stdout_s,
-                            stderr: stderr_s,
-                            result,
-                            error,
-                        })
-                        .is_err()
-                    {
+                        "input_request" => {
+                            let prompt = v
+                                .get("prompt")
+                                .and_then(|x| x.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            KernelMsg::InputRequest { cell_id, prompt }
+                        }
+                        _ => {
+                            let result = v
+                                .get("result")
+                                .and_then(|x| x.as_str())
+                                .map(|s| s.to_string());
+                            let error =
+                                v.get("error").and_then(|e| e.as_array()).and_then(|arr| {
+                                    if arr.len() >= 3 {
+                                        Some((
+                                            arr[0].as_str().unwrap_or("Error").to_string(),
+                                            arr[1].as_str().unwrap_or("").to_string(),
+                                            arr[2].as_str().unwrap_or("").to_string(),
+                                        ))
+                                    } else {
+                                        None
+                                    }
+                                });
+                            KernelMsg::Done {
+                                cell_id,
+                                result,
+                                error,
+                            }
+                        }
+                    };
+                    if tx.send(parsed).is_err() {
                         break;
                     }
                 }
@@ -193,7 +250,16 @@ impl NotebookKernel {
     }
 
     fn execute(&mut self, cell_id: u64, code: &str) -> Result<(), String> {
-        let payload = json!({ "id": cell_id, "code": code }).to_string();
+        let payload = json!({ "type": "execute", "id": cell_id, "code": code }).to_string();
+        writeln!(self.stdin, "{payload}").map_err(|e| format!("Kernel write failed: {e}"))?;
+        self.stdin
+            .flush()
+            .map_err(|e| format!("Kernel flush failed: {e}"))?;
+        Ok(())
+    }
+
+    fn send_input_reply(&mut self, value: &str) -> Result<(), String> {
+        let payload = json!({ "type": "input_reply", "value": value }).to_string();
         writeln!(self.stdin, "{payload}").map_err(|e| format!("Kernel write failed: {e}"))?;
         self.stdin
             .flush()
@@ -223,6 +289,8 @@ pub struct NotebookState {
     run_queue: VecDeque<u64>,
     status: String,
     raw_metadata: Value,
+    pending_input: Option<(u64, String)>,
+    input_buf: String,
 }
 
 impl NotebookState {
@@ -254,6 +322,8 @@ impl NotebookState {
                     "name": "python"
                 }
             }),
+            pending_input: None,
+            input_buf: String::new(),
         }
     }
 
@@ -376,6 +446,8 @@ impl NotebookState {
             run_queue: VecDeque::new(),
             status: "Kernel idle".to_string(),
             raw_metadata: metadata,
+            pending_input: None,
+            input_buf: String::new(),
         }
     }
 
@@ -442,43 +514,66 @@ impl NotebookState {
 
     pub fn poll_kernel(&mut self, python_exe: &str, cwd: Option<&Path>) -> bool {
         let mut changed = false;
-        let msg = if let Some(k) = &self.kernel {
-            k.rx.try_recv().ok()
-        } else {
-            None
-        };
-        if let Some(m) = msg {
-            self.busy = false;
-            changed = true;
-            if let Some(cell) = self.cells.iter_mut().find(|c| c.id == m.cell_id) {
-                cell.running = false;
-                self.exec_counter += 1;
-                cell.execution_count = Some(self.exec_counter);
-                cell.outputs.clear();
-                if !m.stdout.is_empty() {
-                    cell.outputs.push(CellOutput::Stream {
-                        name: "stdout".to_string(),
-                        text: m.stdout,
-                    });
+        let mut msgs = Vec::new();
+        if let Some(k) = &self.kernel {
+            while let Ok(m) = k.rx.try_recv() {
+                msgs.push(m);
+            }
+        }
+        for msg in msgs {
+            match msg {
+                KernelMsg::Stream {
+                    cell_id,
+                    name,
+                    text,
+                } => {
+                    changed = true;
+                    if let Some(cell) = self.cells.iter_mut().find(|c| c.id == cell_id) {
+                        if let Some(CellOutput::Stream {
+                            name: last_name,
+                            text: last_text,
+                        }) = cell.outputs.last_mut()
+                        {
+                            if *last_name == name {
+                                last_text.push_str(&text);
+                                continue;
+                            }
+                        }
+                        cell.outputs.push(CellOutput::Stream { name, text });
+                    }
                 }
-                if !m.stderr.is_empty() {
-                    cell.outputs.push(CellOutput::Stream {
-                        name: "stderr".to_string(),
-                        text: m.stderr,
-                    });
+                KernelMsg::InputRequest { cell_id, prompt } => {
+                    changed = true;
+                    self.pending_input = Some((cell_id, prompt));
+                    self.input_buf.clear();
+                    self.status = "Waiting for input...".to_string();
                 }
-                if let Some(res) = m.result {
-                    cell.outputs.push(CellOutput::Result { text: res });
-                }
-                if let Some((ename, evalue, traceback)) = m.error {
-                    cell.outputs.push(CellOutput::Error {
-                        ename,
-                        evalue,
-                        traceback,
-                    });
+                KernelMsg::Done {
+                    cell_id,
+                    result,
+                    error,
+                } => {
+                    self.busy = false;
+                    self.pending_input = None;
+                    changed = true;
+                    if let Some(cell) = self.cells.iter_mut().find(|c| c.id == cell_id) {
+                        cell.running = false;
+                        self.exec_counter += 1;
+                        cell.execution_count = Some(self.exec_counter);
+                        if let Some(res) = result {
+                            cell.outputs.push(CellOutput::Result { text: res });
+                        }
+                        if let Some((ename, evalue, traceback)) = error {
+                            cell.outputs.push(CellOutput::Error {
+                                ename,
+                                evalue,
+                                traceback,
+                            });
+                        }
+                    }
+                    self.status = "Kernel idle".to_string();
                 }
             }
-            self.status = "Kernel idle".to_string();
         }
         if !self.busy {
             if let Some(next_id) = self.run_queue.pop_front() {
@@ -523,8 +618,10 @@ impl NotebookState {
             None => return,
         };
         if let Some(cell) = self.cells.iter_mut().find(|c| c.id == cell_id) {
+            cell.outputs.clear();
             cell.running = true;
         }
+        self.pending_input = None;
         if let Some(k) = &mut self.kernel {
             if let Err(e) = k.execute(cell_id, &code) {
                 self.status = e;
@@ -558,6 +655,8 @@ impl NotebookState {
             k.kill();
         }
         self.busy = false;
+        self.pending_input = None;
+        self.input_buf.clear();
         self.run_queue.clear();
         for c in &mut self.cells {
             c.running = false;
@@ -708,6 +807,7 @@ pub fn draw_notebook_view(
 
     let mut run_idx: Option<usize> = None;
     let mut del_idx: Option<usize> = None;
+    let mut submit_input: Option<String> = None;
 
     ScrollArea::vertical()
         .id_salt("ipynb_scroll")
@@ -859,6 +959,54 @@ pub fn draw_notebook_view(
                                             }
                                         });
                                 }
+                                // Inline interactive input() prompt
+                                if let Some((req_cid, _req_prompt)) = &nb.pending_input {
+                                    if *req_cid == cell.id {
+                                        ui.add_space(6.0);
+                                        Frame::none()
+                                            .fill(theme::BG_INPUT)
+                                            .stroke(Stroke::new(1.0_f32, accent))
+                                            .rounding(Rounding::same(4.0))
+                                            .inner_margin(Margin::symmetric(8.0, 6.0))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("›")
+                                                            .monospace()
+                                                            .strong()
+                                                            .color(accent),
+                                                    );
+                                                    let input_id =
+                                                        Id::new(("ipynb_input", cell.id));
+                                                    let te =
+                                                        TextEdit::singleline(&mut nb.input_buf)
+                                                            .id(input_id)
+                                                            .hint_text("Type input and press Enter...")
+                                                            .desired_width(ui.available_width() - 4.0)
+                                                            .frame(false)
+                                                            .font(FontId::new(
+                                                                font_size - 0.5,
+                                                                FontFamily::Monospace,
+                                                            ));
+                                                    let inp_resp = ui.add(te);
+                                                    if !inp_resp.has_focus()
+                                                        && !ui.ctx().memory(|m| m.focused().is_some())
+                                                    {
+                                                        inp_resp.request_focus();
+                                                    }
+                                                    if (inp_resp.lost_focus()
+                                                        || inp_resp.has_focus())
+                                                        && ui.input(|i| {
+                                                            i.key_pressed(egui::Key::Enter)
+                                                        })
+                                                    {
+                                                        submit_input =
+                                                            Some(std::mem::take(&mut nb.input_buf));
+                                                    }
+                                                });
+                                            });
+                                    }
+                                }
                             }
                             CellType::Markdown => {
                                 if cell.editing_md {
@@ -895,12 +1043,34 @@ pub fn draw_notebook_view(
             ui.add_space(24.0);
         });
 
+    if let Some(val) = submit_input {
+        nb.pending_input = None;
+        nb.status = "Running...".to_string();
+        if let Some(k) = &mut nb.kernel {
+            if let Err(e) = k.send_input_reply(&val) {
+                nb.status = e;
+            }
+        }
+    }
     if let Some(i) = run_idx {
         nb.run_cell(i, python_exe, cwd);
     }
     if let Some(i) = del_idx {
-        if nb.cells.len() > 1 {
+        if i < nb.cells.len() {
             nb.cells.remove(i);
+            if nb.cells.is_empty() {
+                let id = nb.next_id;
+                nb.next_id += 1;
+                nb.cells.push(NotebookCell {
+                    id,
+                    cell_type: CellType::Code,
+                    source: String::new(),
+                    execution_count: None,
+                    outputs: Vec::new(),
+                    editing_md: false,
+                    running: false,
+                });
+            }
             nb.selected_cell = Some(i.min(nb.cells.len() - 1));
             dirty = true;
         }

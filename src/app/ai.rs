@@ -1,7 +1,13 @@
 use super::python::silent_command;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug, Default)]
@@ -467,6 +473,517 @@ pub fn generate_code_edit(
         trimmed.to_string()
     };
     Ok(cleaned)
+}
+
+#[derive(Clone, Debug)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Clone, Debug)]
+pub enum StreamChunk {
+    Thinking(String),
+    Content(String),
+    Done,
+    Error(String),
+}
+
+struct ThinkTagSplitter {
+    in_think: bool,
+    buf: String,
+}
+
+impl ThinkTagSplitter {
+    fn new() -> Self {
+        Self {
+            in_think: false,
+            buf: String::new(),
+        }
+    }
+
+    fn push(&mut self, chunk: &str, tx: &Sender<StreamChunk>) {
+        self.buf.push_str(chunk);
+        loop {
+            if !self.in_think {
+                if let Some(pos) = self.buf.find("<think>") {
+                    if pos > 0 {
+                        let pre: String = self.buf.drain(..pos).collect();
+                        let _ = tx.send(StreamChunk::Content(pre));
+                    }
+                    self.buf.drain(..7);
+                    self.in_think = true;
+                } else {
+                    // Hold back a short suffix if it might be a partial `<think>` tag
+                    let keep = partial_tag_suffix(&self.buf, "<think>");
+                    let emit_len = self.buf.len().saturating_sub(keep);
+                    if emit_len > 0 {
+                        let safe_len = floor_char_boundary(&self.buf, emit_len);
+                        if safe_len > 0 {
+                            let pre: String = self.buf.drain(..safe_len).collect();
+                            let _ = tx.send(StreamChunk::Content(pre));
+                        }
+                    }
+                    break;
+                }
+            } else if let Some(pos) = self.buf.find("</think>") {
+                if pos > 0 {
+                    let th: String = self.buf.drain(..pos).collect();
+                    let _ = tx.send(StreamChunk::Thinking(th));
+                }
+                self.buf.drain(..8);
+                self.in_think = false;
+            } else {
+                let keep = partial_tag_suffix(&self.buf, "</think>");
+                let emit_len = self.buf.len().saturating_sub(keep);
+                if emit_len > 0 {
+                    let safe_len = floor_char_boundary(&self.buf, emit_len);
+                    if safe_len > 0 {
+                        let th: String = self.buf.drain(..safe_len).collect();
+                        let _ = tx.send(StreamChunk::Thinking(th));
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    fn finish(&mut self, tx: &Sender<StreamChunk>) {
+        if !self.buf.is_empty() {
+            let rest = std::mem::take(&mut self.buf);
+            if self.in_think {
+                let _ = tx.send(StreamChunk::Thinking(rest));
+            } else {
+                let _ = tx.send(StreamChunk::Content(rest));
+            }
+        }
+    }
+}
+
+fn partial_tag_suffix(s: &str, tag: &str) -> usize {
+    let max_check = tag.len().saturating_sub(1).min(s.len());
+    for n in (1..=max_check).rev() {
+        if s.ends_with(&tag[..n]) {
+            return n;
+        }
+    }
+    0
+}
+
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+pub fn stream_chat_completion(
+    model: AiModel,
+    system_prompt: String,
+    messages: Vec<ChatMessage>,
+    max_tokens: u32,
+    reasoning_enabled: bool,
+    cancel: Arc<AtomicBool>,
+    tx: Sender<StreamChunk>,
+) {
+    let fmt = model.api_format.to_lowercase();
+    let url = normalize_endpoint(&model.endpoint, &fmt);
+    let is_anthropic =
+        fmt == "anthropic" || url.contains("anthropic.com") || url.ends_with("/messages");
+    let is_responses = fmt == "openai-responses" || url.ends_with("/responses");
+    let is_ollama_native = (fmt == "ollama" || fmt == "ollama-generate")
+        && (url.ends_with("/api/chat") || url.ends_with("/api/generate"));
+    let is_ollama_gen = is_ollama_native && url.ends_with("/api/generate");
+
+    let body_val = if is_anthropic {
+        let msgs: Vec<Value> = messages
+            .iter()
+            .filter(|m| m.role == "user" || m.role == "assistant")
+            .map(|m| json!({ "role": m.role, "content": m.content }))
+            .collect();
+        let mut obj = json!({
+            "model": model.model,
+            "max_tokens": max_tokens,
+            "stream": true,
+            "system": system_prompt,
+            "messages": msgs,
+        });
+        if model.reasoning && reasoning_enabled {
+            obj["thinking"] = json!({
+                "type": "enabled",
+                "budget_tokens": (max_tokens / 2).max(1024).min(4096)
+            });
+        }
+        obj
+    } else if is_responses {
+        let mut input_items: Vec<Value> = Vec::with_capacity(messages.len());
+        for m in &messages {
+            let role = if m.role == "assistant" { "assistant" } else { "user" };
+            input_items.push(json!({ "role": role, "content": m.content }));
+        }
+        json!({
+            "model": model.model,
+            "instructions": system_prompt,
+            "input": input_items,
+            "stream": true,
+        })
+    } else if is_ollama_gen {
+        let mut prompt = String::new();
+        if !system_prompt.is_empty() {
+            prompt.push_str(&format!("System: {system_prompt}\n\n"));
+        }
+        for m in &messages {
+            prompt.push_str(&format!("{}: {}\n\n", m.role, m.content));
+        }
+        prompt.push_str("assistant: ");
+        json!({
+            "model": model.model,
+            "stream": true,
+            "prompt": prompt,
+        })
+    } else if is_ollama_native {
+        let mut msgs: Vec<Value> = Vec::with_capacity(messages.len() + 1);
+        if !system_prompt.is_empty() {
+            msgs.push(json!({ "role": "system", "content": system_prompt }));
+        }
+        for m in &messages {
+            let role = if m.role == "assistant" { "assistant" } else { "user" };
+            msgs.push(json!({ "role": role, "content": m.content }));
+        }
+        json!({
+            "model": model.model,
+            "stream": true,
+            "messages": msgs,
+        })
+    } else {
+        let mut msgs: Vec<Value> = Vec::with_capacity(messages.len() + 1);
+        if !system_prompt.is_empty() {
+            msgs.push(json!({ "role": "system", "content": system_prompt }));
+        }
+        for m in &messages {
+            let role = if m.role == "assistant" { "assistant" } else { "user" };
+            msgs.push(json!({ "role": role, "content": m.content }));
+        }
+        json!({
+            "model": model.model,
+            "stream": true,
+            "temperature": 0.2,
+            "max_tokens": max_tokens,
+            "messages": msgs,
+        })
+    };
+
+    let body = serde_json::to_string(&body_val).unwrap_or_else(|_| "{}".to_string());
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_dir = std::env::temp_dir();
+    let body_path = tmp_dir.join(format!("editor_agent_body_{nonce}.json"));
+    let cfg_path = tmp_dir.join(format!("editor_agent_cfg_{nonce}.txt"));
+
+    if let Err(e) = fs::write(&body_path, body.as_bytes()) {
+        let _ = tx.send(StreamChunk::Error(format!("Failed to write request body: {e}")));
+        return;
+    }
+
+    let body_fwd = body_path.to_string_lossy().replace('\\', "/");
+    let mut cfg = String::new();
+    cfg.push_str(&format!("url = \"{}\"\n", escape_curl_cfg(&url)));
+    cfg.push_str("request = \"POST\"\n");
+    cfg.push_str("header = \"Content-Type: application/json\"\n");
+    cfg.push_str("header = \"Accept: text/event-stream, application/json\"\n");
+    cfg.push_str("header = \"Connection: close\"\n");
+    if url.contains("openrouter.ai") {
+        cfg.push_str("header = \"HTTP-Referer: https://localhost\"\n");
+        cfg.push_str("header = \"X-Title: Editor\"\n");
+    }
+    if !model.api_key.trim().is_empty() {
+        if is_anthropic {
+            cfg.push_str(&format!(
+                "header = \"x-api-key: {}\"\n",
+                escape_curl_cfg(model.api_key.trim())
+            ));
+            cfg.push_str("header = \"anthropic-version: 2023-06-01\"\n");
+        } else {
+            cfg.push_str(&format!(
+                "header = \"Authorization: Bearer {}\"\n",
+                escape_curl_cfg(model.api_key.trim())
+            ));
+        }
+    }
+    cfg.push_str(&format!("data-binary = \"@{}\"\n", escape_curl_cfg(&body_fwd)));
+    cfg.push_str("max-time = 180\n");
+
+    if let Err(e) = fs::write(&cfg_path, cfg.as_bytes()) {
+        let _ = fs::remove_file(&body_path);
+        let _ = tx.send(StreamChunk::Error(format!("Failed to write curl config: {e}")));
+        return;
+    }
+
+    let mut child = match silent_command("curl.exe")
+        .args(["-sS", "-N", "--no-buffer", "-K"])
+        .arg(&cfg_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = fs::remove_file(&body_path);
+            let _ = fs::remove_file(&cfg_path);
+            let _ = tx.send(StreamChunk::Error(format!("Failed to launch curl.exe: {e}")));
+            return;
+        }
+    };
+
+    let stdout = match child.stdout.take() {
+        Some(s) => s,
+        None => {
+            let _ = child.kill();
+            let _ = fs::remove_file(&body_path);
+            let _ = fs::remove_file(&cfg_path);
+            let _ = tx.send(StreamChunk::Error("Failed to read curl stdout".to_string()));
+            return;
+        }
+    };
+
+    let mut splitter = ThinkTagSplitter::new();
+    let mut emitted_any = false;
+    let mut raw_fallback = String::new();
+    let mut seen_sse = false;
+
+    let reader = BufReader::new(stdout);
+    for line_res in reader.lines() {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(&body_path);
+            let _ = fs::remove_file(&cfg_path);
+            splitter.finish(&tx);
+            let _ = tx.send(StreamChunk::Done);
+            return;
+        }
+        let Ok(line) = line_res else {
+            break;
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with("event:") || trimmed.starts_with(':') {
+            continue;
+        }
+
+        // SSE `data: ...` lines (OpenAI, Anthropic, Responses API, LM Studio, llama.cpp)
+        if let Some(data) = trimmed.strip_prefix("data:") {
+            seen_sse = true;
+            let data = data.trim();
+            if data == "[DONE]" {
+                break;
+            }
+            if let Ok(v) = serde_json::from_str::<Value>(data) {
+                if let Some(err_msg) = v
+                    .get("error")
+                    .and_then(|e| e.get("message").or(Some(e)))
+                    .and_then(|m| m.as_str())
+                {
+                    let _ = tx.send(StreamChunk::Error(truncate_chars(err_msg, 220)));
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = fs::remove_file(&body_path);
+                    let _ = fs::remove_file(&cfg_path);
+                    return;
+                }
+                if emit_stream_json_delta(&v, &mut splitter, &tx) {
+                    emitted_any = true;
+                }
+            }
+            continue;
+        }
+
+        // Ollama NDJSON lines
+        if is_ollama_native {
+            if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+                if let Some(err_msg) = v.get("error").and_then(|e| e.as_str()) {
+                    let _ = tx.send(StreamChunk::Error(truncate_chars(err_msg, 220)));
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = fs::remove_file(&body_path);
+                    let _ = fs::remove_file(&cfg_path);
+                    return;
+                }
+                if let Some(th) = v
+                    .get("message")
+                    .and_then(|m| m.get("thinking"))
+                    .or_else(|| v.get("thinking"))
+                    .and_then(|x| x.as_str())
+                {
+                    if !th.is_empty() {
+                        emitted_any = true;
+                        let _ = tx.send(StreamChunk::Thinking(th.to_string()));
+                    }
+                }
+                if let Some(t) = v
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .or_else(|| v.get("response"))
+                    .and_then(|x| x.as_str())
+                {
+                    if !t.is_empty() {
+                        emitted_any = true;
+                        splitter.push(t, &tx);
+                    }
+                }
+                if v.get("done").and_then(|d| d.as_bool()) == Some(true) {
+                    break;
+                }
+                continue;
+            }
+        }
+
+        raw_fallback.push_str(&line);
+        raw_fallback.push('\n');
+    }
+
+    let stderr_txt = child
+        .stderr
+        .take()
+        .map(|s| {
+            BufReader::new(s)
+                .lines()
+                .map_while(Result::ok)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    let status = child.wait();
+    let _ = fs::remove_file(&body_path);
+    let _ = fs::remove_file(&cfg_path);
+
+    if cancel.load(Ordering::Relaxed) {
+        splitter.finish(&tx);
+        let _ = tx.send(StreamChunk::Done);
+        return;
+    }
+
+    // Fallback: server returned non-streaming JSON body
+    if !emitted_any && !seen_sse && !raw_fallback.trim().is_empty() {
+        if let Some(parsed) = parse_json(raw_fallback.trim()) {
+            if let Some(err_msg) = parsed
+                .as_obj()
+                .and_then(|o| o.get("error"))
+                .and_then(|e| e.as_obj())
+                .and_then(|e| e.get("message"))
+                .and_then(|m| m.as_str())
+            {
+                let _ = tx.send(StreamChunk::Error(truncate_chars(err_msg, 220)));
+                return;
+            }
+            if let Some(text) = extract_response_text(&parsed) {
+                emitted_any = true;
+                splitter.push(&text, &tx);
+            }
+        } else if let Ok(v) = serde_json::from_str::<Value>(raw_fallback.trim()) {
+            if let Some(err_msg) = v
+                .get("error")
+                .and_then(|e| e.get("message").or(Some(e)))
+                .and_then(|m| m.as_str())
+            {
+                let _ = tx.send(StreamChunk::Error(truncate_chars(err_msg, 220)));
+                return;
+            }
+        }
+    }
+
+    splitter.finish(&tx);
+
+    if !emitted_any {
+        let failed = status.map(|s| !s.success()).unwrap_or(true);
+        if failed && !stderr_txt.trim().is_empty() {
+            let _ = tx.send(StreamChunk::Error(truncate_chars(stderr_txt.trim(), 220)));
+            return;
+        }
+        if !raw_fallback.trim().is_empty() {
+            let _ = tx.send(StreamChunk::Error(truncate_chars(raw_fallback.trim(), 220)));
+            return;
+        }
+        let _ = tx.send(StreamChunk::Error(
+            "Model returned an empty response. Check API key, model ID, or rate limits."
+                .to_string(),
+        ));
+        return;
+    }
+    let _ = tx.send(StreamChunk::Done);
+}
+
+fn emit_stream_json_delta(v: &Value, splitter: &mut ThinkTagSplitter, tx: &Sender<StreamChunk>) -> bool {
+    let mut emitted = false;
+
+    // OpenAI Chat Completions streaming delta
+    if let Some(choice) = v.get("choices").and_then(|c| c.as_array()).and_then(|a| a.first()) {
+        if let Some(delta) = choice.get("delta") {
+            if let Some(th) = delta
+                .get("reasoning_content")
+                .or_else(|| delta.get("reasoning"))
+                .and_then(|x| x.as_str())
+            {
+                if !th.is_empty() {
+                    emitted = true;
+                    let _ = tx.send(StreamChunk::Thinking(th.to_string()));
+                }
+            }
+            if let Some(t) = delta.get("content").and_then(|x| x.as_str()) {
+                if !t.is_empty() {
+                    emitted = true;
+                    splitter.push(t, tx);
+                }
+            }
+        } else if let Some(t) = choice
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(|x| x.as_str())
+        {
+            if !t.is_empty() {
+                emitted = true;
+                splitter.push(t, tx);
+            }
+        }
+    }
+
+    // Anthropic streaming delta
+    if let Some(ev_type) = v.get("type").and_then(|t| t.as_str()) {
+        if ev_type == "content_block_delta" {
+            if let Some(delta) = v.get("delta") {
+                if let Some(th) = delta.get("thinking").and_then(|x| x.as_str()) {
+                    if !th.is_empty() {
+                        emitted = true;
+                        let _ = tx.send(StreamChunk::Thinking(th.to_string()));
+                    }
+                }
+                if let Some(t) = delta.get("text").and_then(|x| x.as_str()) {
+                    if !t.is_empty() {
+                        emitted = true;
+                        splitter.push(t, tx);
+                    }
+                }
+            }
+        } else if ev_type == "response.output_text.delta" {
+            if let Some(t) = v.get("delta").and_then(|x| x.as_str()) {
+                if !t.is_empty() {
+                    emitted = true;
+                    splitter.push(t, tx);
+                }
+            }
+        } else if ev_type == "response.reasoning_summary_text.delta" {
+            if let Some(th) = v.get("delta").and_then(|x| x.as_str()) {
+                if !th.is_empty() {
+                    emitted = true;
+                    let _ = tx.send(StreamChunk::Thinking(th.to_string()));
+                }
+            }
+        }
+    }
+
+    emitted
 }
 
 fn normalize_endpoint(raw: &str, api_format: &str) -> String {

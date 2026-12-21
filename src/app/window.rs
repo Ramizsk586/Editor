@@ -54,6 +54,7 @@ enum DockTab {
     Console,
     Problems,
     Terminal,
+    Agent,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -293,6 +294,7 @@ pub struct EditorApp {
     ai_inline_review: bool,
     ai_inline_orig_content: String,
     coder_pty: super::coder_pty::CoderPty,
+    agent: super::agent::AgentPanelState,
 }
 
 impl Default for EditorApp {
@@ -362,7 +364,7 @@ impl Default for EditorApp {
             problems_panel_open: false,
             problems_panel_height: 190.0,
             problems_filter: String::new(),
-            right_tabs: vec![DockTab::Console, DockTab::Terminal],
+            right_tabs: vec![DockTab::Console, DockTab::Terminal, DockTab::Agent],
             right_active_tab: DockTab::Console,
             bottom_tabs: vec![DockTab::Problems],
             bottom_active_tab: DockTab::Problems,
@@ -384,6 +386,7 @@ impl Default for EditorApp {
             ai_inline_review: false,
             ai_inline_orig_content: String::new(),
             coder_pty: super::coder_pty::CoderPty::default(),
+            agent: super::agent::AgentPanelState::default(),
         }
     }
 }
@@ -2006,6 +2009,7 @@ impl EditorApp {
         match tab {
             DockTab::Console => "Console".to_string(),
             DockTab::Terminal => "Terminal".to_string(),
+            DockTab::Agent => "Agent".to_string(),
             DockTab::Problems => {
                 let (e, w) = self.diagnostics.counts_for(None);
                 let total = e + w;
@@ -6006,6 +6010,10 @@ impl EditorApp {
                         self.draw_problems_body(ui);
                         return;
                     }
+                    DockTab::Agent => {
+                        self.draw_agent_body(ctx, ui);
+                        return;
+                    }
                     DockTab::Console => {}
                 }
 
@@ -6027,6 +6035,85 @@ impl EditorApp {
                     self.terminal_width = (self.terminal_width - dx).clamp(200.0, max_term);
                 }
             });
+    }
+
+    fn draw_agent_body(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let active_file_path = self
+            .active_tab_idx
+            .and_then(|i| self.open_tabs.get(i))
+            .map(|t| t.path.clone());
+        let active_file_content = self
+            .active_tab_idx
+            .and_then(|i| self.open_tabs.get(i))
+            .map(|t| t.content.clone());
+        let show_hidden = self.settings.show_hidden_files;
+        let font_size = self.settings.font_size;
+        let accent = self.settings.accent_color();
+        let root_ref = self.root_folder.as_deref();
+
+        {
+            let mut ac = super::agent::AgentContext {
+                root: root_ref,
+                active_file: active_file_path.as_deref(),
+                active_content: active_file_content.as_deref(),
+                show_hidden,
+                font_size,
+                accent,
+                ai_config: &mut self.settings.ai_config,
+            };
+            self.agent.draw(ctx, ui, &mut ac);
+        }
+
+        let actions = self.agent.take_actions();
+        for act in actions {
+            match act {
+                super::agent::AgentAction::OpenFile(p) => {
+                    self.load_file(&p);
+                }
+                super::agent::AgentAction::ReloadFile(p) => {
+                    if let Ok(content) = fs::read_to_string(&p) {
+                        let norm = content.replace("\r\n", "\n");
+                        if let Some(tab) = self.open_tabs.iter_mut().find(|t| t.path == p) {
+                            tab.content = norm;
+                            tab.dirty = false;
+                            tab.cached_line_count = tab.content.split('\n').count().max(1);
+                            tab.disk_mtime = fs::metadata(&p).and_then(|m| m.modified()).ok();
+                            tab.disk_conflict = false;
+                            tab.recompute_git_diffs();
+                        }
+                    } else if let Some(pos) = self.open_tabs.iter().position(|t| t.path == p) {
+                        self.open_tabs.remove(pos);
+                        self.active_tab_idx = if self.open_tabs.is_empty() {
+                            None
+                        } else {
+                            Some(pos.min(self.open_tabs.len() - 1))
+                        };
+                    }
+                    self.dir_cache.clear();
+                }
+                super::agent::AgentAction::ApplyCode(code) => {
+                    if let Some(idx) = self.active_tab_idx {
+                        if let Some(tab) = self.open_tabs.get_mut(idx) {
+                            if !tab.content.is_empty() && !tab.content.ends_with('\n') {
+                                tab.content.push('\n');
+                            }
+                            tab.content.push_str(&code);
+                            tab.content.push('\n');
+                            tab.dirty = true;
+                            tab.last_edit = Some(Instant::now());
+                            tab.cached_line_count = tab.content.split('\n').count().max(1);
+                            tab.recompute_git_diffs();
+                            self.show_toast("Applied code snippet to active file");
+                        }
+                    } else {
+                        self.show_toast("Open a file to apply code snippet");
+                    }
+                }
+                super::agent::AgentAction::Notify(msg) => {
+                    self.show_toast(msg);
+                }
+            }
+        }
     }
 
     fn draw_console_body(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
@@ -10016,6 +10103,9 @@ impl EditorApp {
                         match self.bottom_active_tab {
                             DockTab::Problems => self.draw_problems_body(ui),
                             DockTab::Console => self.draw_console_body(ctx, ui),
+                            DockTab::Agent => {
+                                self.draw_agent_body(ctx, ui);
+                            }
                             DockTab::Terminal => {
                                 let cwd = self.terminal.cwd.clone();
                                 let shell = self.settings.term_shell.clone();
