@@ -1,8 +1,11 @@
 pub mod ai;
+pub mod coder_pty;
 pub mod diagnostics;
 pub mod diff;
 pub mod icons;
 pub mod local_ai;
+pub mod markdown;
+pub mod notebook;
 pub mod python;
 pub mod settings;
 pub mod syntax;

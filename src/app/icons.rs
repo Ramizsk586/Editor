@@ -783,18 +783,75 @@ pub fn draw_autocomplete_kind_icon(ui: &egui::Ui, center: Pos2, kind: &str) {
 
 pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
     let p = ui.painter();
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_lowercase();
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
 
+    // Special filenames first (exact visual icons, zero text)
+    if fname == ".gitignore" || fname == ".gitattributes" || fname == ".gitmodules" {
+        let col = Color32::from_rgb(240, 80, 50);
+        let s = Stroke::new(1.25_f32, col);
+        p.line_segment([center + Vec2::new(-2.8, -3.6), center + Vec2::new(-2.8, 3.6)], s);
+        p.line_segment([center + Vec2::new(-2.8, 0.2), center + Vec2::new(2.8, -2.6)], s);
+        p.circle_filled(center + Vec2::new(-2.8, -3.6), 1.4, col);
+        p.circle_filled(center + Vec2::new(-2.8, 3.6), 1.4, col);
+        p.circle_filled(center + Vec2::new(2.8, -2.6), 1.4, col);
+        return;
+    }
+    if fname == "dockerfile" || fname.starts_with("dockerfile.") {
+        let blue = Color32::from_rgb(36, 150, 237);
+        for (dx, dy) in [(-3.0, -1.5), (0.0, -1.5), (3.0, -1.5), (-1.5, 1.0), (1.5, 1.0)] {
+            p.rect_filled(
+                Rect::from_center_size(center + Vec2::new(dx, dy), Vec2::new(2.4, 2.0)),
+                Rounding::same(0.3),
+                blue,
+            );
+        }
+        p.line_segment(
+            [center + Vec2::new(-5.0, 3.2), center + Vec2::new(5.0, 3.2)],
+            Stroke::new(1.6_f32, blue),
+        );
+        return;
+    }
+    if fname == "license" || fname.starts_with("license.") {
+        let gold = Color32::from_rgb(228, 185, 68);
+        let s = Stroke::new(1.2_f32, gold);
+        p.circle_stroke(center + Vec2::new(0.0, -1.6), 3.4, s);
+        p.circle_filled(center + Vec2::new(0.0, -1.6), 1.3, gold);
+        p.line_segment([center + Vec2::new(-1.8, 1.5), center + Vec2::new(-2.4, 5.2)], s);
+        p.line_segment([center + Vec2::new(1.8, 1.5), center + Vec2::new(2.4, 5.2)], s);
+        return;
+    }
+
     match ext.as_str() {
+        "ipynb" => {
+            // Jupyter-style notebook icon: orange open ring + subtle orbital dots
+            let orange = Color32::from_rgb(243, 118, 38);
+            let dim_gray = Color32::from_rgb(160, 160, 155);
+            let mut top_arc = Vec::with_capacity(9);
+            let mut bot_arc = Vec::with_capacity(9);
+            for i in 0..=8 {
+                let a = std::f32::consts::PI * (0.12 + 0.76 * (i as f32 / 8.0));
+                top_arc.push(Pos2::new(center.x + a.cos() * 4.8, center.y - a.sin() * 3.8));
+                bot_arc.push(Pos2::new(center.x + a.cos() * 4.8, center.y + a.sin() * 3.8));
+            }
+            p.add(egui::Shape::line(top_arc, Stroke::new(1.6_f32, orange)));
+            p.add(egui::Shape::line(bot_arc, Stroke::new(1.6_f32, orange)));
+            p.circle_filled(center + Vec2::new(4.1, -4.4), 1.35, dim_gray);
+            p.circle_filled(center + Vec2::new(-4.3, 4.1), 1.25, dim_gray);
+            p.circle_filled(center + Vec2::new(-4.6, -2.9), 0.95, dim_gray);
+        }
         "py" | "pyw" | "pyi" => {
-            // Crisp Python dual-snake vector icon (zero text)
+            // Dual-snake Python icon
             let blue = Color32::from_rgb(56, 128, 186);
             let yellow = Color32::from_rgb(255, 212, 59);
-            // Blue top snake (vertical bar + horizontal head)
             p.rect_filled(
                 Rect::from_center_size(center + Vec2::new(0.0, -3.3), Vec2::new(5.8, 3.8)),
                 Rounding::same(1.6),
@@ -805,7 +862,6 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
                 Rounding::same(1.4),
                 blue,
             );
-            // Yellow bottom snake
             p.rect_filled(
                 Rect::from_center_size(center + Vec2::new(0.0, 3.3), Vec2::new(5.8, 3.8)),
                 Rounding::same(1.6),
@@ -816,45 +872,149 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
                 Rounding::same(1.4),
                 yellow,
             );
-            // Eyes
             let eye = Color32::from_rgb(32, 32, 28);
             p.circle_filled(center + Vec2::new(-1.3, -3.9), 0.75, eye);
             p.circle_filled(center + Vec2::new(1.3, 3.9), 0.75, eye);
         }
         "rs" => {
+            // Rust cogwheel / gear
             let orange = Color32::from_rgb(222, 118, 72);
             let s = Stroke::new(1.35_f32, orange);
-            let teeth = 6;
+            let teeth = 8;
             for i in 0..teeth {
                 let a = i as f32 * TAU / teeth as f32;
                 p.line_segment(
                     [
-                        center + Vec2::new(a.cos() * 3.8, a.sin() * 3.8),
+                        center + Vec2::new(a.cos() * 3.6, a.sin() * 3.6),
                         center + Vec2::new(a.cos() * 5.6, a.sin() * 5.6),
                     ],
-                    s,
+                    Stroke::new(1.5_f32, orange),
                 );
             }
-            p.circle_stroke(center, 3.8, s);
-            p.circle_filled(center, 1.4, orange);
+            p.circle_stroke(center, 3.6, s);
+            p.circle_filled(center, 1.5, orange);
         }
-        "js" | "mjs" | "ts" => {
-            let c = if ext == "ts" {
+        "bat" | "cmd" => {
+            // Windows batch script: amber/slate terminal frame with `>_` prompt
+            let col = Color32::from_rgb(195, 224, 92);
+            let s = Stroke::new(1.15_f32, col);
+            let r = Rect::from_center_size(center, Vec2::new(11.0, 9.0));
+            p.rect_stroke(r, Rounding::same(1.5), s);
+            p.line_segment([r.left_top() + Vec2::new(0.0, 2.2), r.right_top() + Vec2::new(0.0, 2.2)], Stroke::new(0.9_f32, col));
+            // `>` chevron
+            p.line_segment([center + Vec2::new(-3.4, -0.8), center + Vec2::new(-1.2, 1.0)], s);
+            p.line_segment([center + Vec2::new(-1.2, 1.0), center + Vec2::new(-3.4, 2.8)], s);
+            // `_` cursor
+            p.line_segment([center + Vec2::new(0.2, 2.6), center + Vec2::new(3.4, 2.6)], s);
+        }
+        "ps1" | "psm1" => {
+            // PowerShell blue terminal prompt
+            let col = Color32::from_rgb(86, 156, 214);
+            let s = Stroke::new(1.2_f32, col);
+            let r = Rect::from_center_size(center, Vec2::new(11.0, 9.0));
+            p.rect_filled(r, Rounding::same(1.5), Color32::from_rgba_unmultiplied(86, 156, 214, 48));
+            p.rect_stroke(r, Rounding::same(1.5), s);
+            p.line_segment([center + Vec2::new(-3.0, -2.0), center + Vec2::new(-0.2, 0.2)], s);
+            p.line_segment([center + Vec2::new(-0.2, 0.2), center + Vec2::new(-3.0, 2.4)], s);
+            p.line_segment([center + Vec2::new(0.8, 2.2), center + Vec2::new(3.4, 2.2)], s);
+        }
+        "sh" | "bash" | "zsh" => {
+            // Shell script green terminal prompt
+            let col = Color32::from_rgb(106, 195, 114);
+            let s = Stroke::new(1.2_f32, col);
+            let r = Rect::from_center_size(center, Vec2::new(11.0, 9.0));
+            p.rect_stroke(r, Rounding::same(1.5), s);
+            p.line_segment([center + Vec2::new(-3.2, -1.8), center + Vec2::new(-0.6, 0.2)], s);
+            p.line_segment([center + Vec2::new(-0.6, 0.2), center + Vec2::new(-3.2, 2.2)], s);
+            p.line_segment([center + Vec2::new(0.5, 2.2), center + Vec2::new(3.4, 2.2)], s);
+        }
+        "html" | "htm" => {
+            // Orange HTML shield with crisp `< >` angle brackets
+            let col = Color32::from_rgb(227, 79, 38);
+            let s = Stroke::new(1.3_f32, col);
+            p.line_segment([center + Vec2::new(-2.0, -3.4), center + Vec2::new(-5.0, 0.0)], s);
+            p.line_segment([center + Vec2::new(-5.0, 0.0), center + Vec2::new(-2.0, 3.4)], s);
+            p.line_segment([center + Vec2::new(2.0, -3.4), center + Vec2::new(5.0, 0.0)], s);
+            p.line_segment([center + Vec2::new(5.0, 0.0), center + Vec2::new(2.0, 3.4)], s);
+            p.line_segment([center + Vec2::new(1.0, -4.0), center + Vec2::new(-1.0, 4.0)], Stroke::new(1.15_f32, col));
+        }
+        "xml" => {
+            // Amber-orange XML angled tag
+            let col = Color32::from_rgb(229, 138, 62);
+            let s = Stroke::new(1.25_f32, col);
+            p.line_segment([center + Vec2::new(-2.2, -3.2), center + Vec2::new(-5.0, 0.0)], s);
+            p.line_segment([center + Vec2::new(-5.0, 0.0), center + Vec2::new(-2.2, 3.2)], s);
+            p.line_segment([center + Vec2::new(2.2, -3.2), center + Vec2::new(5.0, 0.0)], s);
+            p.line_segment([center + Vec2::new(5.0, 0.0), center + Vec2::new(2.2, 3.2)], s);
+            p.circle_filled(center, 1.1, col);
+        }
+        "svg" => {
+            // Vector node / bezier curve icon
+            let col = Color32::from_rgb(255, 177, 59);
+            let s = Stroke::new(1.1_f32, col);
+            p.line_segment([center + Vec2::new(-4.0, 3.2), center + Vec2::new(0.0, -3.6)], s);
+            p.line_segment([center + Vec2::new(0.0, -3.6), center + Vec2::new(4.0, 3.2)], s);
+            p.line_segment([center + Vec2::new(-4.0, -3.6), center + Vec2::new(4.0, -3.6)], Stroke::new(0.9_f32, col));
+            p.circle_filled(center + Vec2::new(-4.0, 3.2), 1.3, col);
+            p.circle_filled(center + Vec2::new(4.0, 3.2), 1.3, col);
+            p.circle_filled(center + Vec2::new(0.0, -3.6), 1.4, col);
+        }
+        "css" | "scss" | "sass" | "less" => {
+            // Blue `#` hashtag icon
+            let col = if ext == "scss" || ext == "sass" {
+                Color32::from_rgb(207, 100, 154)
+            } else {
+                Color32::from_rgb(66, 165, 245)
+            };
+            let s = Stroke::new(1.3_f32, col);
+            p.line_segment([center + Vec2::new(-1.8, -4.6), center + Vec2::new(-2.4, 4.6)], s);
+            p.line_segment([center + Vec2::new(2.4, -4.6), center + Vec2::new(1.8, 4.6)], s);
+            p.line_segment([center + Vec2::new(-4.6, -1.8), center + Vec2::new(4.6, -1.8)], s);
+            p.line_segment([center + Vec2::new(-4.6, 1.8), center + Vec2::new(4.6, 1.8)], s);
+        }
+        "js" | "mjs" | "cjs" => {
+            // Yellow rounded square with abstract JS wave
+            let c = Color32::from_rgb(240, 219, 79);
+            let dark = Color32::from_rgb(32, 32, 28);
+            p.rect_filled(Rect::from_center_size(center, Vec2::splat(10.0)), Rounding::same(1.8), c);
+            p.line_segment([center + Vec2::new(-2.6, 1.8), center + Vec2::new(-1.2, 3.0)], Stroke::new(1.35_f32, dark));
+            p.line_segment([center + Vec2::new(-1.2, 3.0), center + Vec2::new(0.0, 1.8)], Stroke::new(1.35_f32, dark));
+            p.line_segment([center + Vec2::new(0.0, 1.8), center + Vec2::new(0.0, -2.8)], Stroke::new(1.35_f32, dark));
+            p.line_segment([center + Vec2::new(1.4, -1.6), center + Vec2::new(3.2, -1.6)], Stroke::new(1.2_f32, dark));
+            p.line_segment([center + Vec2::new(1.4, 2.2), center + Vec2::new(3.2, 2.2)], Stroke::new(1.2_f32, dark));
+        }
+        "ts" | "mts" | "cts" => {
+            // Blue rounded square with abstract geometric T-bar
+            let c = Color32::from_rgb(49, 120, 198);
+            let white = Color32::WHITE;
+            p.rect_filled(Rect::from_center_size(center, Vec2::splat(10.0)), Rounding::same(1.8), c);
+            p.line_segment([center + Vec2::new(-3.2, -1.8), center + Vec2::new(2.2, -1.8)], Stroke::new(1.4_f32, white));
+            p.line_segment([center + Vec2::new(-0.5, -1.8), center + Vec2::new(-0.5, 3.0)], Stroke::new(1.4_f32, white));
+        }
+        "jsx" | "tsx" => {
+            // Cyan React atom rings
+            let col = if ext == "tsx" {
                 Color32::from_rgb(49, 120, 198)
             } else {
-                Color32::from_rgb(240, 219, 79)
+                Color32::from_rgb(97, 218, 251)
             };
-            p.rect_filled(
-                Rect::from_center_size(center, Vec2::splat(9.8)),
-                Rounding::same(1.5),
-                c,
-            );
-            p.line_segment(
-                [center + Vec2::new(-2.4, 2.2), center + Vec2::new(2.4, 2.2)],
-                Stroke::new(1.4_f32, Color32::from_rgb(32, 32, 28)),
-            );
+            let s = Stroke::new(1.0_f32, col);
+            for angle in [0.0_f32, TAU / 3.0, 2.0 * TAU / 3.0] {
+                let mut pts = Vec::with_capacity(17);
+                for i in 0..=16 {
+                    let t = i as f32 * TAU / 16.0;
+                    let ex = t.cos() * 5.0;
+                    let ey = t.sin() * 2.1;
+                    let rx = ex * angle.cos() - ey * angle.sin();
+                    let ry = ex * angle.sin() + ey * angle.cos();
+                    pts.push(center + Vec2::new(rx, ry));
+                }
+                p.add(egui::Shape::line(pts, s));
+            }
+            p.circle_filled(center, 1.25, col);
         }
-        "json" => {
+        "json" | "jsonc" => {
+            // Yellow curly braces `{ }`
             let s = Stroke::new(1.25_f32, Color32::from_rgb(203, 203, 65));
             p.line_segment([center + Vec2::new(-1.5, -4.5), center + Vec2::new(-3.8, -2.5)], s);
             p.line_segment([center + Vec2::new(-3.8, -2.5), center + Vec2::new(-3.8, -0.5)], s);
@@ -870,52 +1030,218 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
             p.line_segment([center + Vec2::new(3.8, 2.5), center + Vec2::new(1.5, 4.5)], s);
         }
         "toml" | "yaml" | "yml" | "ini" | "cfg" => {
-            let s = Stroke::new(1.2_f32, Color32::from_rgb(168, 168, 158));
+            // Config sliders
+            let col = match ext.as_str() {
+                "yaml" | "yml" => Color32::from_rgb(203, 96, 119),
+                "toml" => Color32::from_rgb(156, 163, 175),
+                _ => Color32::from_rgb(168, 168, 158),
+            };
+            let s = Stroke::new(1.2_f32, col);
             p.line_segment([center + Vec2::new(-4.5, -3.2), center + Vec2::new(4.5, -3.2)], s);
             p.line_segment([center + Vec2::new(-4.5, 0.0), center + Vec2::new(4.5, 0.0)], s);
             p.line_segment([center + Vec2::new(-4.5, 3.2), center + Vec2::new(4.5, 3.2)], s);
-            p.circle_filled(center + Vec2::new(-1.5, -3.2), 1.4, Color32::from_rgb(168, 168, 158));
-            p.circle_filled(center + Vec2::new(2.0, 0.0), 1.4, Color32::from_rgb(168, 168, 158));
-            p.circle_filled(center + Vec2::new(-0.5, 3.2), 1.4, Color32::from_rgb(168, 168, 158));
+            p.circle_filled(center + Vec2::new(-1.5, -3.2), 1.4, col);
+            p.circle_filled(center + Vec2::new(2.0, 0.0), 1.4, col);
+            p.circle_filled(center + Vec2::new(-0.5, 3.2), 1.4, col);
         }
-        "md" | "txt" | "rst" => {
-            let s = Stroke::new(1.1_f32, Color32::from_rgb(100, 175, 225));
-            p.rect_stroke(
-                Rect::from_center_size(center, Vec2::new(9.5, 11.5)),
-                Rounding::same(1.0),
-                s,
+        "env" => {
+            // Amber key icon for environment secrets
+            let col = Color32::from_rgb(234, 179, 8);
+            let s = Stroke::new(1.25_f32, col);
+            p.circle_stroke(center + Vec2::new(-2.4, 0.0), 2.5, s);
+            p.line_segment([center + Vec2::new(0.1, 0.0), center + Vec2::new(4.8, 0.0)], s);
+            p.line_segment([center + Vec2::new(3.0, 0.0), center + Vec2::new(3.0, 2.4)], s);
+            p.line_segment([center + Vec2::new(4.6, 0.0), center + Vec2::new(4.6, 1.8)], s);
+        }
+        "lock" => {
+            // Padlock icon for lockfiles
+            let col = Color32::from_rgb(180, 150, 95);
+            let s = Stroke::new(1.15_f32, col);
+            p.rect_filled(
+                Rect::from_center_size(center + Vec2::new(0.0, 1.8), Vec2::new(7.4, 5.4)),
+                Rounding::same(1.2),
+                col,
             );
-            p.line_segment([center + Vec2::new(-2.8, -2.5), center + Vec2::new(2.8, -2.5)], s);
-            p.line_segment([center + Vec2::new(-2.8, 0.0), center + Vec2::new(2.8, 0.0)], s);
-            p.line_segment([center + Vec2::new(-2.8, 2.5), center + Vec2::new(1.2, 2.5)], s);
+            p.line_segment([center + Vec2::new(-2.1, -0.8), center + Vec2::new(-2.1, -3.2)], s);
+            p.line_segment([center + Vec2::new(-2.1, -3.2), center + Vec2::new(2.1, -3.2)], s);
+            p.line_segment([center + Vec2::new(2.1, -3.2), center + Vec2::new(2.1, -0.8)], s);
         }
-        "html" | "xml" | "svg" => {
-            let s = Stroke::new(1.3_f32, Color32::from_rgb(227, 79, 38));
-            p.line_segment([center + Vec2::new(-1.5, -3.5), center + Vec2::new(-4.5, 0.0)], s);
-            p.line_segment([center + Vec2::new(-4.5, 0.0), center + Vec2::new(-1.5, 3.5)], s);
-            p.line_segment([center + Vec2::new(1.5, -3.5), center + Vec2::new(4.5, 0.0)], s);
-            p.line_segment([center + Vec2::new(4.5, 0.0), center + Vec2::new(1.5, 3.5)], s);
+        "md" | "markdown" | "rst" => {
+            // Sky-blue Markdown frame with geometric down-arrow + zigzag peak
+            let col = Color32::from_rgb(88, 175, 232);
+            let s = Stroke::new(1.15_f32, col);
+            let r = Rect::from_center_size(center, Vec2::new(11.4, 8.2));
+            p.rect_stroke(r, Rounding::same(1.3), s);
+            // Left zigzag
+            p.line_segment([center + Vec2::new(-4.0, 2.0), center + Vec2::new(-4.0, -2.0)], s);
+            p.line_segment([center + Vec2::new(-4.0, -2.0), center + Vec2::new(-2.3, 0.0)], s);
+            p.line_segment([center + Vec2::new(-2.3, 0.0), center + Vec2::new(-0.6, -2.0)], s);
+            p.line_segment([center + Vec2::new(-0.6, -2.0), center + Vec2::new(-0.6, 2.0)], s);
+            // Right down-arrow
+            p.line_segment([center + Vec2::new(2.8, -2.2), center + Vec2::new(2.8, 2.0)], s);
+            p.line_segment([center + Vec2::new(1.4, 0.6), center + Vec2::new(2.8, 2.0)], s);
+            p.line_segment([center + Vec2::new(4.2, 0.6), center + Vec2::new(2.8, 2.0)], s);
         }
-        "css" | "scss" => {
-            let s = Stroke::new(1.2_f32, Color32::from_rgb(66, 165, 245));
-            p.line_segment([center + Vec2::new(-2.0, -4.5), center + Vec2::new(-2.0, 4.5)], s);
-            p.line_segment([center + Vec2::new(2.0, -4.5), center + Vec2::new(2.0, 4.5)], s);
-            p.line_segment([center + Vec2::new(-4.5, -1.8), center + Vec2::new(4.5, -1.8)], s);
-            p.line_segment([center + Vec2::new(-4.5, 1.8), center + Vec2::new(4.5, 1.8)], s);
-        }
-        "exe" | "dll" | "ico" | "png" | "jpg" | "jpeg" => {
-            let s = Stroke::new(1.1_f32, Color32::from_rgb(160, 195, 130));
+        "txt" | "log" => {
+            // Soft gray lined document
+            let col = Color32::from_rgb(175, 178, 185);
+            let s = Stroke::new(1.05_f32, col);
             p.rect_stroke(
-                Rect::from_center_size(center, Vec2::new(10.5, 9.0)),
+                Rect::from_center_size(center, Vec2::new(9.2, 11.2)),
                 Rounding::same(1.2),
                 s,
             );
-            p.circle_filled(center + Vec2::new(-2.2, -1.6), 1.1, Color32::from_rgb(160, 195, 130));
+            p.line_segment([center + Vec2::new(-2.8, -2.6), center + Vec2::new(2.8, -2.6)], s);
+            p.line_segment([center + Vec2::new(-2.8, 0.0), center + Vec2::new(2.8, 0.0)], s);
+            p.line_segment([center + Vec2::new(-2.8, 2.6), center + Vec2::new(1.4, 2.6)], s);
+        }
+        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "cs" => {
+            // Blue hexagon badge with pure vector `+` bars for C++/C#
+            let col = if ext == "cs" {
+                Color32::from_rgb(132, 94, 194)
+            } else if matches!(ext.as_str(), "cpp" | "cc" | "cxx" | "hpp") {
+                Color32::from_rgb(0, 118, 198)
+            } else {
+                Color32::from_rgb(86, 156, 214)
+            };
+            let s = Stroke::new(1.3_f32, col);
+            let mut pts = Vec::with_capacity(7);
+            for i in 0..=6 {
+                let a = i as f32 * TAU / 6.0 - TAU / 12.0;
+                pts.push(center + Vec2::new(a.cos() * 5.2, a.sin() * 5.2));
+            }
+            p.add(egui::Shape::line(pts, s));
+            if matches!(ext.as_str(), "cpp" | "cc" | "cxx" | "hpp" | "cs") {
+                p.line_segment([center + Vec2::new(-2.0, 0.0), center + Vec2::new(2.0, 0.0)], s);
+                p.line_segment([center + Vec2::new(0.0, -2.0), center + Vec2::new(0.0, 2.0)], s);
+            } else {
+                p.circle_filled(center, 1.8, col);
+            }
+        }
+        "sql" | "db" | "sqlite" => {
+            // Database cylinder stack
+            let col = Color32::from_rgb(230, 162, 60);
+            let s = Stroke::new(1.1_f32, col);
+            p.rect_stroke(Rect::from_center_size(center, Vec2::new(8.6, 8.6)), Rounding::same(2.6), s);
+            p.line_segment([center + Vec2::new(-4.3, -1.3), center + Vec2::new(4.3, -1.3)], s);
+            p.line_segment([center + Vec2::new(-4.3, 1.6), center + Vec2::new(4.3, 1.6)], s);
+        }
+        "java" | "kt" | "kts" => {
+            // Coffee cup (Java) / geometric diamond (Kotlin)
+            if ext == "java" {
+                let col = Color32::from_rgb(229, 108, 66);
+                let s = Stroke::new(1.15_f32, col);
+                p.rect_stroke(
+                    Rect::from_center_size(center + Vec2::new(-0.5, 1.6), Vec2::new(6.8, 5.4)),
+                    Rounding::same(1.5),
+                    s,
+                );
+                p.line_segment([center + Vec2::new(-1.8, -4.4), center + Vec2::new(-1.8, -2.0)], s);
+                p.line_segment([center + Vec2::new(0.8, -4.4), center + Vec2::new(0.8, -2.0)], s);
+                p.line_segment([center + Vec2::new(3.0, 0.2), center + Vec2::new(4.4, 1.6)], s);
+                p.line_segment([center + Vec2::new(4.4, 1.6), center + Vec2::new(3.0, 3.0)], s);
+            } else {
+                let col = Color32::from_rgb(169, 123, 255);
+                let r = Rect::from_center_size(center, Vec2::splat(8.8));
+                p.rect_stroke(r, Rounding::same(1.0), Stroke::new(1.15_f32, col));
+                p.line_segment([r.right_top(), r.left_bottom()], Stroke::new(1.25_f32, col));
+                p.line_segment([r.center(), r.right_bottom()], Stroke::new(1.25_f32, col));
+            }
+        }
+        "go" => {
+            // Cyan horizontal speed capsule + dot
+            let col = Color32::from_rgb(0, 173, 216);
+            let s = Stroke::new(1.3_f32, col);
+            p.circle_stroke(center + Vec2::new(1.0, 0.0), 3.8, s);
+            p.line_segment([center + Vec2::new(-5.2, -1.6), center + Vec2::new(-2.8, -1.6)], s);
+            p.line_segment([center + Vec2::new(-4.8, 1.6), center + Vec2::new(-2.4, 1.6)], s);
+        }
+        "rb" => {
+            // Ruby red gem polygon
+            let col = Color32::from_rgb(204, 52, 45);
+            let s = Stroke::new(1.2_f32, col);
+            let pts = [
+                center + Vec2::new(-3.0, -3.5),
+                center + Vec2::new(3.0, -3.5),
+                center + Vec2::new(5.0, -0.8),
+                center + Vec2::new(0.0, 4.4),
+                center + Vec2::new(-5.0, -0.8),
+                center + Vec2::new(-3.0, -3.5),
+            ];
+            for w in pts.windows(2) {
+                p.line_segment([w[0], w[1]], s);
+            }
+            p.line_segment([center + Vec2::new(-5.0, -0.8), center + Vec2::new(5.0, -0.8)], s);
+        }
+        "lua" => {
+            // Deep blue crescent moon + satellite dot
+            let col = Color32::from_rgb(90, 120, 220);
+            p.circle_filled(center + Vec2::new(-0.6, 0.4), 4.0, col);
+            p.circle_filled(center + Vec2::new(3.8, -3.6), 1.3, col);
+        }
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" => {
+            // Picture frame with mountain & sun
+            let col = Color32::from_rgb(138, 198, 130);
+            let s = Stroke::new(1.1_f32, col);
+            p.rect_stroke(
+                Rect::from_center_size(center, Vec2::new(10.8, 9.0)),
+                Rounding::same(1.3),
+                s,
+            );
+            p.circle_filled(center + Vec2::new(-2.4, -1.6), 1.15, col);
             p.line_segment([center + Vec2::new(-3.8, 3.0), center + Vec2::new(-0.5, -0.2)], s);
             p.line_segment([center + Vec2::new(-0.5, -0.2), center + Vec2::new(1.8, 1.8)], s);
             p.line_segment([center + Vec2::new(1.8, 1.8), center + Vec2::new(3.8, 0.2)], s);
         }
+        "exe" | "dll" | "so" | "bin" | "msi" => {
+            // Binary/executable steel-blue chip icon
+            let col = Color32::from_rgb(120, 175, 225);
+            let s = Stroke::new(1.15_f32, col);
+            let core = Rect::from_center_size(center, Vec2::splat(6.6));
+            p.rect_stroke(core, Rounding::same(1.1), s);
+            p.rect_filled(Rect::from_center_size(center, Vec2::splat(2.8)), Rounding::same(0.5), col);
+            for d in [-1.8_f32, 1.8] {
+                p.line_segment([center + Vec2::new(d, -3.3), center + Vec2::new(d, -5.0)], s);
+                p.line_segment([center + Vec2::new(d, 3.3), center + Vec2::new(d, 5.0)], s);
+                p.line_segment([center + Vec2::new(-3.3, d), center + Vec2::new(-5.0, d)], s);
+                p.line_segment([center + Vec2::new(3.3, d), center + Vec2::new(5.0, d)], s);
+            }
+        }
+        "zip" | "rar" | "7z" | "tar" | "gz" => {
+            // Archive box with zipper teeth
+            let col = Color32::from_rgb(218, 172, 76);
+            let s = Stroke::new(1.15_f32, col);
+            p.rect_stroke(
+                Rect::from_center_size(center, Vec2::new(9.6, 10.6)),
+                Rounding::same(1.2),
+                s,
+            );
+            for dy in [-3.4_f32, -1.2, 1.0, 3.2] {
+                let dx = if (dy as i32) % 2 == 0 { -1.0 } else { 1.0 };
+                p.rect_filled(
+                    Rect::from_center_size(center + Vec2::new(dx * 0.6, dy), Vec2::new(2.4, 1.1)),
+                    Rounding::ZERO,
+                    col,
+                );
+            }
+        }
+        "pdf" => {
+            // Crimson document with folded corner and accent band
+            let col = Color32::from_rgb(220, 68, 62);
+            let s = Stroke::new(1.15_f32, col);
+            p.rect_stroke(
+                Rect::from_center_size(center, Vec2::new(9.4, 11.2)),
+                Rounding::same(1.2),
+                s,
+            );
+            p.rect_filled(
+                Rect::from_center_size(center + Vec2::new(0.0, 1.4), Vec2::new(6.8, 2.8)),
+                Rounding::same(0.7),
+                col,
+            );
+        }
         _ => {
+            // Generic folded document icon
             let s = Stroke::new(1.1_f32, Color32::from_rgb(155, 155, 148));
             let r = Rect::from_center_size(center, Vec2::new(9.5, 11.5));
             let fold = 3.0;

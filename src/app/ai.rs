@@ -171,8 +171,8 @@ pub fn collect_git_diff_summary(root: &Path) -> Result<String, String> {
     }
 
     // Truncate very large diffs so requests remain fast and within token limits
-    let diff_trimmed: String = if diff_buf.chars().count() > 6000 {
-        let mut s: String = diff_buf.chars().take(6000).collect();
+    let diff_trimmed: String = if diff_buf.chars().count() > 3000 {
+        let mut s: String = diff_buf.chars().take(3000).collect();
         s.push_str("\n... (diff truncated)");
         s
     } else {
@@ -219,7 +219,7 @@ pub fn generate_commit_message(model: &AiModel, diff_summary: &str) -> Result<St
 
     let body = if is_anthropic {
         format!(
-            "{{\"model\":{},\"max_tokens\":120,\"system\":{},\"messages\":[{{\"role\":\"user\",\"content\":{}}}]}}",
+            "{{\"model\":{},\"max_tokens\":64,\"system\":{},\"messages\":[{{\"role\":\"user\",\"content\":{}}}]}}",
             json_str(&model.model),
             json_str(system_prompt),
             json_str(&user_prompt),
@@ -233,20 +233,20 @@ pub fn generate_commit_message(model: &AiModel, diff_summary: &str) -> Result<St
         )
     } else if is_ollama_native && url.ends_with("/api/generate") {
         format!(
-            "{{\"model\":{},\"stream\":false,\"prompt\":{}}}",
+            "{{\"model\":{},\"stream\":false,\"options\":{{\"num_predict\":64,\"temperature\":0.2}},\"prompt\":{}}}",
             json_str(&model.model),
             json_str(&format!("{system_prompt}\n\n{user_prompt}")),
         )
     } else if is_ollama_native {
         format!(
-            "{{\"model\":{},\"stream\":false,\"messages\":[{{\"role\":\"system\",\"content\":{}}},{{\"role\":\"user\",\"content\":{}}}]}}",
+            "{{\"model\":{},\"stream\":false,\"options\":{{\"num_predict\":64,\"temperature\":0.2}},\"messages\":[{{\"role\":\"system\",\"content\":{}}},{{\"role\":\"user\",\"content\":{}}}]}}",
             json_str(&model.model),
             json_str(system_prompt),
             json_str(&user_prompt),
         )
     } else {
         format!(
-            "{{\"model\":{},\"temperature\":0.2,\"max_tokens\":120,\"messages\":[{{\"role\":\"system\",\"content\":{}}},{{\"role\":\"user\",\"content\":{}}}]}}",
+            "{{\"model\":{},\"stream\":false,\"temperature\":0.2,\"max_tokens\":64,\"messages\":[{{\"role\":\"system\",\"content\":{}}},{{\"role\":\"user\",\"content\":{}}}]}}",
             json_str(&model.model),
             json_str(system_prompt),
             json_str(&user_prompt),
@@ -269,6 +269,9 @@ pub fn generate_commit_message(model: &AiModel, diff_summary: &str) -> Result<St
     cfg.push_str(&format!("url = \"{}\"\n", escape_curl_cfg(&url)));
     cfg.push_str("request = \"POST\"\n");
     cfg.push_str("header = \"Content-Type: application/json\"\n");
+    // Ensure local servers (LM Studio / llama.cpp / Ollama) close the socket immediately
+    // after returning the JSON body instead of stalling curl.exe on HTTP/1.1 Keep-Alive.
+    cfg.push_str("header = \"Connection: close\"\n");
     if !model.api_key.trim().is_empty() {
         if is_anthropic {
             cfg.push_str(&format!(
@@ -341,6 +344,128 @@ pub fn generate_commit_message(model: &AiModel, diff_summary: &str) -> Result<St
     if cleaned.is_empty() {
         return Err("Model returned an empty commit message".to_string());
     }
+    Ok(cleaned)
+}
+
+pub fn generate_code_edit(
+    model: &AiModel,
+    instruction: &str,
+    selected: &str,
+) -> Result<String, String> {
+    let fmt = model.api_format.to_lowercase();
+    let url = normalize_endpoint(&model.endpoint, &fmt);
+    let is_anthropic =
+        fmt == "anthropic" || url.contains("anthropic.com") || url.ends_with("/messages");
+    let is_responses = fmt == "openai-responses" || url.ends_with("/responses");
+    let is_ollama_native = (fmt == "ollama" || fmt == "ollama-generate")
+        && (url.ends_with("/api/chat") || url.ends_with("/api/generate"));
+
+    let system_prompt = "You are an expert code editor. Return ONLY the replacement code with no markdown fences, no explanation, and no commentary.";
+    let user_prompt = if selected.trim().is_empty() {
+        format!("Write code for this request:\n{instruction}")
+    } else {
+        format!("Instruction: {instruction}\n\nSelected code:\n{selected}")
+    };
+
+    let body = if is_anthropic {
+        format!(
+            "{{\"model\":{},\"max_tokens\":1024,\"system\":{},\"messages\":[{{\"role\":\"user\",\"content\":{}}}]}}",
+            json_str(&model.model),
+            json_str(system_prompt),
+            json_str(&user_prompt),
+        )
+    } else if is_responses {
+        format!(
+            "{{\"model\":{},\"instructions\":{},\"input\":{}}}",
+            json_str(&model.model),
+            json_str(system_prompt),
+            json_str(&user_prompt),
+        )
+    } else if is_ollama_native && url.ends_with("/api/generate") {
+        format!(
+            "{{\"model\":{},\"stream\":false,\"prompt\":{}}}",
+            json_str(&model.model),
+            json_str(&format!("{system_prompt}\n\n{user_prompt}")),
+        )
+    } else if is_ollama_native {
+        format!(
+            "{{\"model\":{},\"stream\":false,\"messages\":[{{\"role\":\"system\",\"content\":{}}},{{\"role\":\"user\",\"content\":{}}}]}}",
+            json_str(&model.model),
+            json_str(system_prompt),
+            json_str(&user_prompt),
+        )
+    } else {
+        format!(
+            "{{\"model\":{},\"temperature\":0.2,\"max_tokens\":1024,\"messages\":[{{\"role\":\"system\",\"content\":{}}},{{\"role\":\"user\",\"content\":{}}}]}}",
+            json_str(&model.model),
+            json_str(system_prompt),
+            json_str(&user_prompt),
+        )
+    };
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_dir = std::env::temp_dir();
+    let body_path = tmp_dir.join(format!("editor_ai_edit_{nonce}.json"));
+    let cfg_path = tmp_dir.join(format!("editor_ai_edit_cfg_{nonce}.txt"));
+    fs::write(&body_path, body.as_bytes())
+        .map_err(|e| format!("Failed to write request body: {e}"))?;
+
+    let body_fwd = body_path.to_string_lossy().replace('\\', "/");
+    let mut cfg = String::new();
+    cfg.push_str(&format!("url = \"{}\"\n", escape_curl_cfg(&url)));
+    cfg.push_str("request = \"POST\"\n");
+    cfg.push_str("header = \"Content-Type: application/json\"\n");
+    // Ensure local servers (LM Studio / llama.cpp / Ollama) close the socket immediately
+    // after returning the JSON body instead of stalling curl.exe on HTTP/1.1 Keep-Alive.
+    cfg.push_str("header = \"Connection: close\"\n");
+    if !model.api_key.trim().is_empty() {
+        if is_anthropic {
+            cfg.push_str(&format!(
+                "header = \"x-api-key: {}\"\n",
+                escape_curl_cfg(model.api_key.trim())
+            ));
+            cfg.push_str("header = \"anthropic-version: 2023-06-01\"\n");
+        } else {
+            cfg.push_str(&format!(
+                "header = \"Authorization: Bearer {}\"\n",
+                escape_curl_cfg(model.api_key.trim())
+            ));
+        }
+    }
+    cfg.push_str(&format!("data-binary = \"@{}\"\n", escape_curl_cfg(&body_fwd)));
+    cfg.push_str("max-time = 60\n");
+    cfg.push_str("silent\n");
+    cfg.push_str("show-error\n");
+    cfg.push_str("write-out = \"\\n__HTTP__:%{http_code}\"\n");
+    fs::write(&cfg_path, cfg.as_bytes())
+        .map_err(|e| format!("Failed to write curl config: {e}"))?;
+
+    let output = silent_command("curl.exe").arg("-K").arg(&cfg_path).output();
+    let _ = fs::remove_file(&body_path);
+    let _ = fs::remove_file(&cfg_path);
+
+    let out = output.map_err(|e| format!("Failed to invoke curl.exe: {e}"))?;
+    let raw = String::from_utf8_lossy(&out.stdout).to_string();
+    let (resp_body, status_code) = match raw.rfind("\n__HTTP__:") {
+        Some(pos) => (raw[..pos].trim(), raw[pos + 10..].trim().parse::<u16>().unwrap_or(0)),
+        None => (raw.trim(), 0),
+    };
+    if !out.status.success() || (status_code >= 400 && status_code != 0) {
+        return Err(format!("AI request failed (HTTP {status_code})"));
+    }
+    let parsed = parse_json(resp_body).ok_or_else(|| "Invalid JSON response from model".to_string())?;
+    let text = extract_response_text(&parsed)
+        .ok_or_else(|| "Could not find generated code in response".to_string())?;
+    let trimmed = text.trim();
+    let cleaned = if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest.split_once('\n').map(|(_, r)| r).unwrap_or(rest);
+        after_lang.trim_end().trim_end_matches("```").trim_end().to_string()
+    } else {
+        trimmed.to_string()
+    };
     Ok(cleaned)
 }
 

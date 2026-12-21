@@ -1,5 +1,7 @@
 use super::python::silent_command;
+use super::syntax;
 use eframe::egui;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -7,7 +9,6 @@ use std::thread;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Error,
-    #[allow(dead_code)]
     Warning,
 }
 
@@ -18,6 +19,7 @@ pub struct Diagnostic {
     pub col: usize,  // 1-indexed
     pub severity: Severity,
     pub message: String,
+    pub quick_fix_import: Option<String>,
 }
 
 pub struct DiagnosticsState {
@@ -107,6 +109,7 @@ impl DiagnosticsState {
                                 col,
                                 severity: Severity::Error,
                                 message: msg,
+                                quick_fix_import: None,
                             });
                         }
                     } else if out.status.success() {
@@ -212,6 +215,7 @@ pub fn fast_static_check(path: &PathBuf, text: &str) -> Vec<Diagnostic> {
                                 col: i + 1,
                                 severity: Severity::Error,
                                 message: format!("Mismatched bracket: expected match for '{open}', found '{close}'"),
+                                quick_fix_import: None,
                             });
                             stack.pop();
                         }
@@ -222,6 +226,7 @@ pub fn fast_static_check(path: &PathBuf, text: &str) -> Vec<Diagnostic> {
                                 col: i + 1,
                                 severity: Severity::Error,
                                 message: format!("Unmatched closing bracket '{close}'"),
+                                quick_fix_import: None,
                             });
                         }
                     }
@@ -238,6 +243,7 @@ pub fn fast_static_check(path: &PathBuf, text: &str) -> Vec<Diagnostic> {
                 col: len.max(1),
                 severity: Severity::Error,
                 message: format!("Unterminated string literal ({sq})"),
+                quick_fix_import: None,
             });
         }
     }
@@ -249,8 +255,151 @@ pub fn fast_static_check(path: &PathBuf, text: &str) -> Vec<Diagnostic> {
             col,
             severity: Severity::Error,
             message: format!("Unclosed bracket '{open}'"),
+            quick_fix_import: None,
         });
     }
 
+    diags.extend(missing_import_warnings(path, text));
     diags
+}
+
+/// Detects common unimported Python symbols (e.g. `json`, `os`, `np`, `Path`)
+/// and attaches one-click `quick_fix_import` suggestions via `syntax::smart_import_for`.
+pub fn missing_import_warnings(path: &PathBuf, text: &str) -> Vec<Diagnostic> {
+    let is_py = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("py") || e.eq_ignore_ascii_case("pyi"));
+    if !is_py {
+        return Vec::new();
+    }
+
+    // Collect already-imported aliases / names
+    let mut imported: HashSet<String> = HashSet::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("import ") {
+            for part in rest.split(',') {
+                let p = part.trim();
+                if let Some((_, alias)) = p.split_once(" as ") {
+                    imported.insert(alias.trim().to_string());
+                } else if let Some(first) = p.split('.').next() {
+                    imported.insert(first.trim().to_string());
+                }
+            }
+        } else if let Some(rest) = t.strip_prefix("from ") {
+            if let Some((_, names)) = rest.split_once(" import ") {
+                for part in names.split(',') {
+                    let p = part.trim();
+                    if let Some((_, alias)) = p.split_once(" as ") {
+                        imported.insert(alias.trim().to_string());
+                    } else {
+                        let name = p
+                            .chars()
+                            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                            .collect::<String>();
+                        if !name.is_empty() {
+                            imported.insert(name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut flagged: HashSet<&'static str> = HashSet::new();
+    let mut out = Vec::new();
+    let mut in_triple: Option<char> = None;
+
+    for (line_idx, line) in text.lines().enumerate() {
+        let ln = line_idx + 1;
+        let t = line.trim_start();
+        if in_triple.is_none()
+            && (t.starts_with("import ")
+                || t.starts_with("from ")
+                || t.starts_with("def ")
+                || t.starts_with("async def ")
+                || t.starts_with("class "))
+        {
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let len = bytes.len();
+        let mut i = 0;
+        let mut in_str: Option<char> = None;
+        let mut prev_non_space: u8 = 0;
+        while i < len {
+            let b = bytes[i];
+            if let Some(tq) = in_triple {
+                if b as char == tq
+                    && i + 2 < len
+                    && bytes[i + 1] as char == tq
+                    && bytes[i + 2] as char == tq
+                {
+                    in_triple = None;
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if let Some(sq) = in_str {
+                if b == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if b as char == sq {
+                    in_str = None;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'#' {
+                break;
+            }
+            if b == b'"' || b == b'\'' {
+                let q = b as char;
+                if i + 2 < len && bytes[i + 1] == b && bytes[i + 2] == b {
+                    in_triple = Some(q);
+                    i += 3;
+                    continue;
+                }
+                in_str = Some(q);
+                i += 1;
+                continue;
+            }
+            if b.is_ascii_alphabetic() || b == b'_' {
+                let start = i;
+                while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let word = &line[start..i];
+                let after_dot = prev_non_space == b'.';
+                let next_byte = bytes[i..].iter().copied().find(|&c| c != b' ' && c != b'\t');
+                let looks_used = matches!(next_byte, Some(b'.' | b'('));
+                let is_assign_target = matches!(next_byte, Some(b'='));
+                if !after_dot && looks_used && !is_assign_target && !imported.contains(word) {
+                    if let Some(stmt) = syntax::smart_import_for(word) {
+                        if flagged.insert(stmt) {
+                            out.push(Diagnostic {
+                                path: path.clone(),
+                                line: ln,
+                                col: start + 1,
+                                severity: Severity::Warning,
+                                message: format!("'{word}' is not imported — add `{stmt}`"),
+                                quick_fix_import: Some(stmt.to_string()),
+                            });
+                        }
+                    }
+                }
+                prev_non_space = bytes[i - 1];
+                continue;
+            }
+            if b != b' ' && b != b'\t' {
+                prev_non_space = b;
+            }
+            i += 1;
+        }
+    }
+    out
 }

@@ -92,14 +92,24 @@ pub struct EditorSettings {
     pub word_wrap: bool,
     pub auto_save: bool,
     pub auto_save_delay_ms: u64,
+    pub auto_save_on_focus_loss: bool,
     pub format_on_save: bool,
     pub show_hover_docs: bool,
     pub show_hidden_files: bool,
+    pub show_minimap: bool,
+    pub show_btn_split: bool,
+    pub show_btn_md_edit: bool,
+    pub show_btn_md_split: bool,
+    pub show_btn_md_preview: bool,
+    pub show_btn_run: bool,
+    pub show_btn_debug: bool,
+    pub line_highlight_alpha: f32,
     pub diagnostics_enabled: bool,
     pub term_font_size: f32,
     pub term_autocomplete: bool,
     pub term_clear_on_run: bool,
     pub term_shell: String,
+    pub term_tab_style: String,
     pub search_query: String,
     pub category: SettingsCategory,
     pub theme_mode: ThemeMode,
@@ -133,14 +143,24 @@ impl Default for EditorSettings {
             word_wrap: false,
             auto_save: true,
             auto_save_delay_ms: 600,
+            auto_save_on_focus_loss: true,
             format_on_save: false,
             show_hover_docs: true,
             show_hidden_files: false,
+            show_minimap: true,
+            show_btn_split: true,
+            show_btn_md_edit: true,
+            show_btn_md_split: true,
+            show_btn_md_preview: true,
+            show_btn_run: true,
+            show_btn_debug: true,
+            line_highlight_alpha: 0.06,
             diagnostics_enabled: true,
             term_font_size: 12.0,
             term_autocomplete: true,
             term_clear_on_run: false,
             term_shell: "powershell".to_string(),
+            term_tab_style: "modern".to_string(),
             search_query: String::new(),
             category: SettingsCategory::Appearance,
             theme_mode: ThemeMode::Dark,
@@ -235,6 +255,11 @@ impl EditorSettings {
                         s.auto_save_delay_ms = n.clamp(100, 10_000);
                     }
                 }
+                "auto_save_on_focus_loss" => {
+                    if let Ok(b) = v.parse::<bool>() {
+                        s.auto_save_on_focus_loss = b;
+                    }
+                }
                 "format_on_save" => {
                     if let Ok(b) = v.parse::<bool>() {
                         s.format_on_save = b;
@@ -248,6 +273,46 @@ impl EditorSettings {
                 "show_hidden_files" => {
                     if let Ok(b) = v.parse::<bool>() {
                         s.show_hidden_files = b;
+                    }
+                }
+                "show_minimap" => {
+                    if let Ok(b) = v.parse::<bool>() {
+                        s.show_minimap = b;
+                    }
+                }
+                "show_btn_split" => {
+                    if let Ok(b) = v.parse::<bool>() {
+                        s.show_btn_split = b;
+                    }
+                }
+                "show_btn_md_edit" => {
+                    if let Ok(b) = v.parse::<bool>() {
+                        s.show_btn_md_edit = b;
+                    }
+                }
+                "show_btn_md_split" => {
+                    if let Ok(b) = v.parse::<bool>() {
+                        s.show_btn_md_split = b;
+                    }
+                }
+                "show_btn_md_preview" => {
+                    if let Ok(b) = v.parse::<bool>() {
+                        s.show_btn_md_preview = b;
+                    }
+                }
+                "show_btn_run" => {
+                    if let Ok(b) = v.parse::<bool>() {
+                        s.show_btn_run = b;
+                    }
+                }
+                "show_btn_debug" => {
+                    if let Ok(b) = v.parse::<bool>() {
+                        s.show_btn_debug = b;
+                    }
+                }
+                "line_highlight_alpha" => {
+                    if let Ok(n) = v.parse::<f32>() {
+                        s.line_highlight_alpha = n.clamp(0.0, 0.30);
                     }
                 }
                 "diagnostics_enabled" => {
@@ -273,6 +338,11 @@ impl EditorSettings {
                 "term_shell" => {
                     if matches!(v, "powershell" | "pwsh" | "cmd") {
                         s.term_shell = v.to_string();
+                    }
+                }
+                "term_tab_style" => {
+                    if matches!(v, "modern" | "classic") {
+                        s.term_tab_style = v.to_string();
                     }
                 }
                 "theme_mode" => match v {
@@ -307,7 +377,7 @@ impl EditorSettings {
             ThemeMode::System => "system",
         };
         let data = format!(
-            "font_size={}\ntab_size={}\nshow_line_numbers={}\nshow_indent_guides={}\nauto_pairs={}\nmatch_brackets={}\nword_wrap={}\nauto_save={}\nauto_save_delay_ms={}\nformat_on_save={}\nshow_hover_docs={}\nshow_hidden_files={}\ndiagnostics_enabled={}\nterm_font_size={}\nterm_autocomplete={}\nterm_clear_on_run={}\nterm_shell={}\ntheme_mode={}\ncolor_theme_idx={}\naccent_idx={}\n",
+            "font_size={}\ntab_size={}\nshow_line_numbers={}\nshow_indent_guides={}\nauto_pairs={}\nmatch_brackets={}\nword_wrap={}\nauto_save={}\nauto_save_delay_ms={}\nauto_save_on_focus_loss={}\nformat_on_save={}\nshow_hover_docs={}\nshow_hidden_files={}\nshow_minimap={}\nshow_btn_split={}\nshow_btn_md_edit={}\nshow_btn_md_split={}\nshow_btn_md_preview={}\nshow_btn_run={}\nshow_btn_debug={}\nline_highlight_alpha={}\ndiagnostics_enabled={}\nterm_font_size={}\nterm_autocomplete={}\nterm_clear_on_run={}\nterm_shell={}\nterm_tab_style={}\ntheme_mode={}\ncolor_theme_idx={}\naccent_idx={}\n",
             self.font_size,
             self.tab_size,
             self.show_line_numbers,
@@ -317,14 +387,24 @@ impl EditorSettings {
             self.word_wrap,
             self.auto_save,
             self.auto_save_delay_ms,
+            self.auto_save_on_focus_loss,
             self.format_on_save,
             self.show_hover_docs,
             self.show_hidden_files,
+            self.show_minimap,
+            self.show_btn_split,
+            self.show_btn_md_edit,
+            self.show_btn_md_split,
+            self.show_btn_md_preview,
+            self.show_btn_run,
+            self.show_btn_debug,
+            self.line_highlight_alpha,
             self.diagnostics_enabled,
             self.term_font_size,
             self.term_autocomplete,
             self.term_clear_on_run,
             self.term_shell,
+            self.term_tab_style,
             mode,
             self.color_theme_idx,
             self.accent_idx,
@@ -750,12 +830,14 @@ impl EditorSettings {
                     bottom: 20.0,
                 })
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
+                    egui::ScrollArea::both()
                         .id_salt("settings_redesign_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            // Use full panel width aligned with header buttons (zero dead right column!)
-                            let body_w = (ui.available_width() - 6.0).max(320.0);
+                            // Keep a minimum Settings content width so descriptions and controls
+                            // never collide/overlap when the window or sidebars are resized narrow.
+                            let body_w = (ui.available_width() - 6.0).max(560.0);
+                            ui.set_min_width(body_w);
                             ui.set_max_width(body_w);
 
                             let match_q = |keys: &str| q.is_empty() || keys.contains(&q);
@@ -1143,6 +1225,22 @@ impl EditorSettings {
                                         );
                                         self.auto_save_delay_ms = delay;
                                         draw_row_divider(ui, divider_col);
+                                        let mut focus_save = self.auto_save_on_focus_loss;
+                                        draw_setting_row(
+                                            ui,
+                                            "Auto Save on Focus Loss",
+                                            "Save dirty files when switching away from the editor.",
+                                            |ui| {
+                                                draw_pill_toggle(
+                                                    ui,
+                                                    "toggle_autosave_focus",
+                                                    &mut focus_save,
+                                                    accent,
+                                                );
+                                            },
+                                        );
+                                        self.auto_save_on_focus_loss = focus_save;
+                                        draw_row_divider(ui, divider_col);
                                         let mut diag = self.diagnostics_enabled;
                                         draw_setting_row(
                                             ui,
@@ -1206,6 +1304,88 @@ impl EditorSettings {
                                             },
                                         );
                                         self.show_hidden_files = hf;
+                                        draw_row_divider(ui, divider_col);
+                                        let mut mm = self.show_minimap;
+                                        draw_setting_row(
+                                            ui,
+                                            "Minimap",
+                                            "Show the vertical code overview bar on the right side of the editor.",
+                                            |ui| {
+                                                draw_pill_toggle(
+                                                    ui,
+                                                    "toggle_minimap",
+                                                    &mut mm,
+                                                    accent,
+                                                );
+                                            },
+                                        );
+                                        self.show_minimap = mm;
+                                        draw_row_divider(ui, divider_col);
+                                        let mut lha = self.line_highlight_alpha;
+                                        draw_setting_row(
+                                            ui,
+                                            "Line Highlight Intensity",
+                                            "Adjust the background highlight opacity on the active code line.",
+                                            |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing = Vec2::new(10.0, 0.0);
+                                                    let pct = format!("{}%", (lha * 100.0).round() as i32);
+                                                    // Draw right-to-left safe explicit slider track (140px) + thumb
+                                                    let (sl_rect, sl_resp) = ui.allocate_exact_size(
+                                                        Vec2::new(140.0, 20.0),
+                                                        Sense::click_and_drag(),
+                                                    );
+                                                    if sl_resp.clicked() || sl_resp.dragged() {
+                                                        if let Some(pos) = sl_resp.interact_pointer_pos() {
+                                                            let frac = ((pos.x - sl_rect.left()) / sl_rect.width()).clamp(0.0, 1.0);
+                                                            lha = (frac * 0.30).clamp(0.0, 0.30);
+                                                        }
+                                                    }
+                                                    let frac = (lha / 0.30).clamp(0.0, 1.0);
+                                                    let track = Rect::from_center_size(
+                                                        sl_rect.center(),
+                                                        Vec2::new(sl_rect.width(), 4.0),
+                                                    );
+                                                    let pal = super::theme::palette();
+                                                    let track_col = if pal.is_light {
+                                                        Color32::from_rgb(209, 213, 219)
+                                                    } else {
+                                                        Color32::from_rgb(72, 72, 64)
+                                                    };
+                                                    ui.painter().rect_filled(track, Rounding::same(2.0), track_col);
+                                                    let fill_w = (track.width() * frac).max(0.0);
+                                                    if fill_w > 0.5 {
+                                                        let fill = Rect::from_min_size(
+                                                            track.left_top(),
+                                                            Vec2::new(fill_w, track.height()),
+                                                        );
+                                                        ui.painter().rect_filled(fill, Rounding::same(2.0), accent);
+                                                    }
+                                                    let knob_x = track.left() + fill_w;
+                                                    ui.painter().circle_filled(
+                                                        Pos2::new(knob_x, track.center().y),
+                                                        6.5,
+                                                        if sl_resp.hovered() || sl_resp.dragged() {
+                                                            Color32::WHITE
+                                                        } else {
+                                                            Color32::from_rgb(235, 235, 230)
+                                                        },
+                                                    );
+                                                    ui.painter().circle_stroke(
+                                                        Pos2::new(knob_x, track.center().y),
+                                                        6.5,
+                                                        Stroke::new(1.5_f32, accent),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(pct)
+                                                            .monospace()
+                                                            .size(11.5)
+                                                            .color(theme::TEXT_MUTED),
+                                                    );
+                                                });
+                                            },
+                                        );
+                                        self.line_highlight_alpha = lha;
                                     });
                             }
 
@@ -1299,6 +1479,29 @@ impl EditorSettings {
                                             },
                                         );
                                         self.term_clear_on_run = clr;
+                                        draw_row_divider(ui, divider_col);
+
+                                        let mut tab_style = self.term_tab_style.clone();
+                                        draw_setting_row(
+                                            ui,
+                                            "Tab Bar Style",
+                                            "Modern blends the active tab into the terminal area with no blue underline.",
+                                            |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.selectable_value(
+                                                        &mut tab_style,
+                                                        "modern".to_string(),
+                                                        "Modern",
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut tab_style,
+                                                        "classic".to_string(),
+                                                        "Classic",
+                                                    );
+                                                });
+                                            },
+                                        );
+                                        self.term_tab_style = tab_style;
                                     });
                             }
 

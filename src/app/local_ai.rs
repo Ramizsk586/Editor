@@ -602,7 +602,7 @@ impl LocalAiManager {
             return Err(format!("Model file not found: {}", model.path.display()));
         }
 
-        self.stop_server();
+        self.shutdown_owned();
 
         let host = if self.config.serve_lan {
             "0.0.0.0"

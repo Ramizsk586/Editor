@@ -819,6 +819,63 @@ impl TerminalState {
             return;
         }
 
+        // Interactive TUI / agent CLIs need a real console (PTY) rather than piped stdin/stdout
+        let first_tok = cmd_text
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_matches('"')
+            .to_lowercase();
+        let is_interactive_cli = matches!(
+            first_tok.as_str(),
+            "agy"
+                | "antigravity"
+                | "claude"
+                | "codex"
+                | "opencode"
+                | "gemini"
+                | "vim"
+                | "nvim"
+                | "nano"
+                | "ipython"
+                | "htop"
+                | "lazygit"
+        );
+        if is_interactive_cli {
+            let mut ext = std::process::Command::new("cmd");
+            ext.current_dir(&self.cwd);
+            let shell_exe = match self.shell.as_str() {
+                "pwsh" => "pwsh",
+                "cmd" => "cmd",
+                _ => "powershell",
+            };
+            if shell_exe == "cmd" {
+                ext.args(["/C", "start", "", "cmd", "/K", &cmd_text]);
+            } else {
+                ext.args([
+                    "/C",
+                    "start",
+                    "",
+                    shell_exe,
+                    "-NoExit",
+                    "-Command",
+                    &cmd_text,
+                ]);
+            }
+            match ext.spawn() {
+                Ok(_) => {
+                    self.output.push_str(&format!(
+                        "[Launched '{first_tok}' in an external terminal window]\n"
+                    ));
+                }
+                Err(e) => {
+                    self.output
+                        .push_str(&format!("Error launching '{first_tok}': {e}\n"));
+                }
+            }
+            return;
+        }
+
         // If running a plain `python script.py` command, pass -u so input()/print() work live!
         let ps_cmd = if cmd_text.starts_with("python ") && !cmd_text.contains(" -u ") {
             cmd_text.replacen("python ", "python -u ", 1)
