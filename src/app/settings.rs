@@ -432,7 +432,13 @@ impl EditorSettings {
         self.save();
     }
 
-    pub fn open_preset_modal(&mut self, provider: &str, api_format: &str, endpoint: &str, model: &str) {
+    pub fn open_preset_modal(
+        &mut self,
+        provider: &str,
+        api_format: &str,
+        endpoint: &str,
+        model: &str,
+    ) {
         self.open_add_model_modal();
         self.draft_provider = provider.to_string();
         self.draft_api_format = api_format.to_string();
@@ -565,12 +571,13 @@ impl EditorSettings {
                     // Search settings pill
                     let fid = Id::new("settings_search_input");
                     let has_focus = ui.memory(|m| m.has_focus(fid));
-                    let (sr, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 32.0),
-                        Sense::hover(),
+                    let (sr, _) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
+                    ui.painter().rect_filled(
+                        sr,
+                        Rounding::same(8.0),
+                        Color32::from_rgb(38, 38, 34),
                     );
-                    ui.painter()
-                        .rect_filled(sr, Rounding::same(8.0), Color32::from_rgb(38, 38, 34));
                     ui.painter().rect_stroke(
                         sr,
                         Rounding::same(8.0),
@@ -1786,17 +1793,49 @@ impl EditorSettings {
             .show(ui, |ui| {
                 ui.set_width(body_w - 28.0);
                 // Table header
-                let (th, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
-                ui.painter().text(Pos2::new(th.left() + 6.0, th.center().y), Align2::LEFT_CENTER, "Active", FontId::proportional(10.8), theme::TEXT_DIM);
-                ui.painter().text(Pos2::new(th.left() + 56.0, th.center().y), Align2::LEFT_CENTER, "Provider", FontId::proportional(10.8), theme::TEXT_DIM);
-                ui.painter().text(Pos2::new(th.left() + 186.0, th.center().y), Align2::LEFT_CENTER, "Model ID", FontId::proportional(10.8), theme::TEXT_DIM);
-                ui.painter().text(Pos2::new(th.right() - 122.0, th.center().y), Align2::LEFT_CENTER, "Format", FontId::proportional(10.8), theme::TEXT_DIM);
-                ui.painter().text(Pos2::new(th.right() - 12.0, th.center().y), Align2::RIGHT_CENTER, "Actions", FontId::proportional(10.8), theme::TEXT_DIM);
+                let (th, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+                ui.painter().text(
+                    Pos2::new(th.left() + 6.0, th.center().y),
+                    Align2::LEFT_CENTER,
+                    "Active",
+                    FontId::proportional(10.8),
+                    theme::TEXT_DIM,
+                );
+                ui.painter().text(
+                    Pos2::new(th.left() + 56.0, th.center().y),
+                    Align2::LEFT_CENTER,
+                    "Provider",
+                    FontId::proportional(10.8),
+                    theme::TEXT_DIM,
+                );
+                ui.painter().text(
+                    Pos2::new(th.left() + 186.0, th.center().y),
+                    Align2::LEFT_CENTER,
+                    "Model ID",
+                    FontId::proportional(10.8),
+                    theme::TEXT_DIM,
+                );
+                ui.painter().text(
+                    Pos2::new(th.right() - 122.0, th.center().y),
+                    Align2::LEFT_CENTER,
+                    "Format",
+                    FontId::proportional(10.8),
+                    theme::TEXT_DIM,
+                );
+                ui.painter().text(
+                    Pos2::new(th.right() - 12.0, th.center().y),
+                    Align2::RIGHT_CENTER,
+                    "Actions",
+                    FontId::proportional(10.8),
+                    theme::TEXT_DIM,
+                );
 
                 for (i, m) in self.ai_config.models.iter().enumerate() {
                     draw_row_divider(ui, divider_col);
                     let is_active = self.ai_config.active_idx == Some(i);
-                    let (rr, rresp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
+                    let (rr, rresp) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
                     if is_active {
                         ui.painter().rect_filled(
                             rr.shrink2(Vec2::new(0.0, 2.0)),
@@ -1813,7 +1852,11 @@ impl EditorSettings {
 
                     // Active radio dot
                     let rc = Pos2::new(rr.left() + 20.0, rr.center().y);
-                    ui.painter().circle_stroke(rc, 6.2, Stroke::new(1.5_f32, if is_active { accent } else { theme::TEXT_DIM }));
+                    ui.painter().circle_stroke(
+                        rc,
+                        6.2,
+                        Stroke::new(1.5_f32, if is_active { accent } else { theme::TEXT_DIM }),
+                    );
                     if is_active {
                         ui.painter().circle_filled(rc, 3.0, accent);
                     }
@@ -1826,7 +1869,11 @@ impl EditorSettings {
                         FontId::proportional(12.2),
                         theme::TEXT_BRIGHT,
                     );
-                    let key_lbl = if m.api_key.trim().is_empty() { "No key" } else { "Key set" };
+                    let key_lbl = if m.api_key.trim().is_empty() {
+                        "No key"
+                    } else {
+                        "Key set"
+                    };
                     ui.painter().text(
                         Pos2::new(rr.left() + 56.0, rr.center().y + 8.5),
                         Align2::LEFT_CENTER,
@@ -1839,13 +1886,18 @@ impl EditorSettings {
                     let m_clip = Rect::from_min_max(
                         Pos2::new(rr.left() + 184.0, rr.top()),
                         Pos2::new((rr.right() - 132.0).max(rr.left() + 200.0), rr.bottom()),
-                    ).intersect(ui.clip_rect());
+                    )
+                    .intersect(ui.clip_rect());
                     ui.painter().with_clip_rect(m_clip).text(
                         Pos2::new(rr.left() + 186.0, rr.center().y - 5.0),
                         Align2::LEFT_CENTER,
                         &m.model,
                         FontId::monospace(11.4),
-                        if is_active { accent } else { theme::TEXT_PRIMARY },
+                        if is_active {
+                            accent
+                        } else {
+                            theme::TEXT_PRIMARY
+                        },
                     );
                     ui.painter().with_clip_rect(m_clip).text(
                         Pos2::new(rr.left() + 186.0, rr.center().y + 9.0),
@@ -1865,23 +1917,57 @@ impl EditorSettings {
                         Pos2::new(rr.right() - 126.0, rr.center().y - 9.0),
                         Vec2::new(58.0, 18.0),
                     );
-                    ui.painter().rect_filled(pr, Rounding::same(6.0), Color32::from_rgb(52, 52, 46));
-                    ui.painter().text(pr.center(), Align2::CENTER_CENTER, fmt_lbl, FontId::proportional(10.0), theme::TEXT_MUTED);
+                    ui.painter().rect_filled(
+                        pr,
+                        Rounding::same(6.0),
+                        Color32::from_rgb(52, 52, 46),
+                    );
+                    ui.painter().text(
+                        pr.center(),
+                        Align2::CENTER_CENTER,
+                        fmt_lbl,
+                        FontId::proportional(10.0),
+                        theme::TEXT_MUTED,
+                    );
 
                     // Edit + Delete buttons
-                    let dr = Rect::from_center_size(Pos2::new(rr.right() - 16.0, rr.center().y), Vec2::splat(24.0));
+                    let dr = Rect::from_center_size(
+                        Pos2::new(rr.right() - 16.0, rr.center().y),
+                        Vec2::splat(24.0),
+                    );
                     let dresp = ui.interact(dr, Id::new(("ai_prov_del", i)), Sense::click());
                     if dresp.hovered() {
-                        ui.painter().rect_filled(dr, Rounding::same(5.0), theme::BG_HOVER);
+                        ui.painter()
+                            .rect_filled(dr, Rounding::same(5.0), theme::BG_HOVER);
                     }
-                    icons::draw_toolbar_delete(ui, dr.center(), if dresp.hovered() { theme::ACCENT_RED } else { theme::TEXT_MUTED });
+                    icons::draw_toolbar_delete(
+                        ui,
+                        dr.center(),
+                        if dresp.hovered() {
+                            theme::ACCENT_RED
+                        } else {
+                            theme::TEXT_MUTED
+                        },
+                    );
 
-                    let er = Rect::from_center_size(Pos2::new(rr.right() - 44.0, rr.center().y), Vec2::splat(24.0));
+                    let er = Rect::from_center_size(
+                        Pos2::new(rr.right() - 44.0, rr.center().y),
+                        Vec2::splat(24.0),
+                    );
                     let eresp = ui.interact(er, Id::new(("ai_prov_edit", i)), Sense::click());
                     if eresp.hovered() {
-                        ui.painter().rect_filled(er, Rounding::same(5.0), theme::BG_HOVER);
+                        ui.painter()
+                            .rect_filled(er, Rounding::same(5.0), theme::BG_HOVER);
                     }
-                    icons::draw_edit_pencil_icon(ui, er.center(), if eresp.hovered() { theme::TEXT_BRIGHT } else { theme::TEXT_MUTED });
+                    icons::draw_edit_pencil_icon(
+                        ui,
+                        er.center(),
+                        if eresp.hovered() {
+                            theme::TEXT_BRIGHT
+                        } else {
+                            theme::TEXT_MUTED
+                        },
+                    );
 
                     if dresp.on_hover_text("Delete model").clicked() {
                         del_idx = Some(i);
@@ -2270,11 +2356,18 @@ impl EditorSettings {
                 ui.painter().rect_stroke(
                     cr,
                     Rounding::same(10.0),
-                    Stroke::new(if sel { 1.5_f32 } else { 1.0_f32 }, if sel { accent } else { card_border }),
+                    Stroke::new(
+                        if sel { 1.5_f32 } else { 1.0_f32 },
+                        if sel { accent } else { card_border },
+                    ),
                 );
                 // Top row: dot + name + badge
                 let dot_col = if ok { accent } else { theme::TEXT_DIM };
-                ui.painter().circle_filled(Pos2::new(cr.left() + 16.0, cr.top() + 22.0), 4.0, dot_col);
+                ui.painter().circle_filled(
+                    Pos2::new(cr.left() + 16.0, cr.top() + 22.0),
+                    4.0,
+                    dot_col,
+                );
                 ui.painter().text(
                     Pos2::new(cr.left() + 26.0, cr.top() + 22.0),
                     Align2::LEFT_CENTER,
@@ -2300,7 +2393,11 @@ impl EditorSettings {
                     Align2::LEFT_CENTER,
                     &sub_txt,
                     FontId::proportional(10.8),
-                    if ok { theme::TEXT_PRIMARY } else { theme::TEXT_DIM },
+                    if ok {
+                        theme::TEXT_PRIMARY
+                    } else {
+                        theme::TEXT_DIM
+                    },
                 );
                 if cresp.clicked() {
                     pick_backend = Some(kind);
@@ -2794,10 +2891,12 @@ impl EditorSettings {
                     let dir_lbl = self.local_ai.config.models_dir.clone();
                     if ui
                         .add(
-                            egui::Button::new(RichText::new(dir_lbl).size(10.4).color(theme::TEXT_MUTED))
-                                .fill(Color32::from_rgb(38, 38, 34))
-                                .stroke(Stroke::new(1.0_f32, card_border))
-                                .rounding(Rounding::same(5.0)),
+                            egui::Button::new(
+                                RichText::new(dir_lbl).size(10.4).color(theme::TEXT_MUTED),
+                            )
+                            .fill(Color32::from_rgb(38, 38, 34))
+                            .stroke(Stroke::new(1.0_f32, card_border))
+                            .rounding(Rounding::same(5.0)),
                         )
                         .on_hover_text("Change GGUF models folder")
                         .clicked()
@@ -2822,16 +2921,11 @@ impl EditorSettings {
             .show(ui, |ui| {
                 ui.set_width(body_w - 24.0);
                 ui.horizontal(|ui| {
-                    let (row_rect, row) = ui.allocate_exact_size(
-                        Vec2::new(150.0, 24.0),
-                        Sense::click(),
-                    );
+                    let (row_rect, row) =
+                        ui.allocate_exact_size(Vec2::new(150.0, 24.0), Sense::click());
                     if row.hovered() {
-                        ui.painter().rect_filled(
-                            row_rect,
-                            Rounding::same(4.0),
-                            theme::BG_HOVER,
-                        );
+                        ui.painter()
+                            .rect_filled(row_rect, Rounding::same(4.0), theme::BG_HOVER);
                     }
                     icons::draw_chevron(
                         ui,
@@ -3421,8 +3515,7 @@ impl EditorSettings {
                             images: sm.images,
                         });
                     }
-                    self.ai_config.active_idx =
-                        Some(self.ai_config.models.len().saturating_sub(1));
+                    self.ai_config.active_idx = Some(self.ai_config.models.len().saturating_sub(1));
                 }
                 self.ai_config.save();
                 self.model_modal_open = false;
@@ -3444,12 +3537,7 @@ fn draw_row_divider(ui: &mut egui::Ui, color: Color32) {
     );
 }
 
-fn draw_setting_row(
-    ui: &mut egui::Ui,
-    title: &str,
-    desc: &str,
-    right: impl FnOnce(&mut egui::Ui),
-) {
+fn draw_setting_row(ui: &mut egui::Ui, title: &str, desc: &str, right: impl FnOnce(&mut egui::Ui)) {
     Frame::none()
         .inner_margin(Margin::symmetric(0.0, 12.0))
         .show(ui, |ui| {
@@ -3556,12 +3644,23 @@ fn draw_modern_slider_bar(
         );
     }
     // Crisp circular thumb knob
-    let r = if resp.hovered() || resp.dragged() { 7.6 } else { 6.6 };
+    let r = if resp.hovered() || resp.dragged() {
+        7.6
+    } else {
+        6.6
+    };
     p.circle_filled(Pos2::new(kx, cy), r, Color32::from_rgb(245, 245, 242));
     p.circle_stroke(
         Pos2::new(kx, cy),
         r,
-        Stroke::new(1.5_f32, if resp.hovered() || resp.dragged() { accent } else { Color32::from_rgb(42, 42, 36) }),
+        Stroke::new(
+            1.5_f32,
+            if resp.hovered() || resp.dragged() {
+                accent
+            } else {
+                Color32::from_rgb(42, 42, 36)
+            },
+        ),
     );
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -3710,7 +3809,11 @@ fn draw_theme_preview_card(
         .iter()
         .enumerate()
         {
-            cp.circle_filled(Pos2::new(win.left() + 10.0 + i as f32 * 7.5, win.top() + 9.0), 2.1, *dc);
+            cp.circle_filled(
+                Pos2::new(win.left() + 10.0 + i as f32 * 7.5, win.top() + 9.0),
+                2.1,
+                *dc,
+            );
         }
         // Mini sidebar bars
         let bar_c = if light {
@@ -3800,7 +3903,11 @@ fn draw_shortcut_preview_card(ui: &mut egui::Ui, size: Vec2, is_ctrl: bool, acce
     .iter()
     .enumerate()
     {
-        p.circle_filled(Pos2::new(win.left() + 9.0 + i as f32 * 7.0, win.top() + 8.0), 2.0, *dc);
+        p.circle_filled(
+            Pos2::new(win.left() + 9.0 + i as f32 * 7.0, win.top() + 8.0),
+            2.0,
+            *dc,
+        );
     }
     let labels = if is_ctrl {
         ["Ctrl+1", "Ctrl+2", "Ctrl+3"]

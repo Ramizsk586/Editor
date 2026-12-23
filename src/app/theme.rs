@@ -115,59 +115,68 @@ pub fn apply_theme_variant(
     color_theme_idx: usize,
     accent: Color32,
 ) {
-    let (bg_panel, bg_popup, bg_input, bg_hover, bg_sel, border, border_strong, text_primary, text_bright) =
-        if is_light {
-            (
-                Color32::from_rgb(252, 252, 250), // Crisp warm white editor
-                Color32::from_rgb(255, 255, 255), // Pure white popups
-                Color32::from_rgb(243, 244, 246), // Soft neutral input
-                Color32::from_rgb(233, 236, 240), // Subtle hover
-                Color32::from_rgb(219, 229, 242), // Clear soft selection
-                Color32::from_rgb(218, 221, 226), // Crisp subtle border
-                Color32::from_rgb(188, 194, 202), // Strong border
-                Color32::from_rgb(31, 35, 40),    // High-contrast ink text
-                Color32::from_rgb(13, 17, 23),    // Deep charcoal headings
-            )
-        } else {
-            match color_theme_idx {
-                1 => (
-                    // Charcoal Olive
-                    Color32::from_rgb(33, 35, 30),
-                    Color32::from_rgb(29, 31, 26),
-                    Color32::from_rgb(39, 42, 35),
-                    Color32::from_rgb(47, 50, 42),
-                    Color32::from_rgb(60, 65, 54),
-                    Color32::from_rgb(52, 56, 46),
-                    Color32::from_rgb(72, 77, 64),
-                    TEXT_PRIMARY,
-                    TEXT_BRIGHT,
-                ),
-                2 => (
-                    // Midnight Slate
-                    Color32::from_rgb(22, 27, 36),
-                    Color32::from_rgb(18, 22, 30),
-                    Color32::from_rgb(27, 33, 44),
-                    Color32::from_rgb(36, 44, 58),
-                    Color32::from_rgb(46, 58, 78),
-                    Color32::from_rgb(42, 50, 66),
-                    Color32::from_rgb(62, 74, 96),
-                    Color32::from_rgb(212, 220, 232),
-                    Color32::from_rgb(238, 242, 248),
-                ),
-                _ => (
-                    // Kilo Warm Dark (default)
-                    BG_EDITOR,
-                    BG_POPUP,
-                    BG_INPUT,
-                    BG_HOVER,
-                    BG_SELECTED,
-                    BORDER,
-                    BORDER_STRONG,
-                    TEXT_PRIMARY,
-                    TEXT_BRIGHT,
-                ),
-            }
-        };
+    let (
+        bg_panel,
+        bg_popup,
+        bg_input,
+        bg_hover,
+        bg_sel,
+        border,
+        border_strong,
+        text_primary,
+        text_bright,
+    ) = if is_light {
+        (
+            Color32::from_rgb(252, 252, 250), // Crisp warm white editor
+            Color32::from_rgb(255, 255, 255), // Pure white popups
+            Color32::from_rgb(243, 244, 246), // Soft neutral input
+            Color32::from_rgb(233, 236, 240), // Subtle hover
+            Color32::from_rgb(219, 229, 242), // Clear soft selection
+            Color32::from_rgb(218, 221, 226), // Crisp subtle border
+            Color32::from_rgb(188, 194, 202), // Strong border
+            Color32::from_rgb(31, 35, 40),    // High-contrast ink text
+            Color32::from_rgb(13, 17, 23),    // Deep charcoal headings
+        )
+    } else {
+        match color_theme_idx {
+            1 => (
+                // Charcoal Olive
+                Color32::from_rgb(33, 35, 30),
+                Color32::from_rgb(29, 31, 26),
+                Color32::from_rgb(39, 42, 35),
+                Color32::from_rgb(47, 50, 42),
+                Color32::from_rgb(60, 65, 54),
+                Color32::from_rgb(52, 56, 46),
+                Color32::from_rgb(72, 77, 64),
+                TEXT_PRIMARY,
+                TEXT_BRIGHT,
+            ),
+            2 => (
+                // Midnight Slate
+                Color32::from_rgb(22, 27, 36),
+                Color32::from_rgb(18, 22, 30),
+                Color32::from_rgb(27, 33, 44),
+                Color32::from_rgb(36, 44, 58),
+                Color32::from_rgb(46, 58, 78),
+                Color32::from_rgb(42, 50, 66),
+                Color32::from_rgb(62, 74, 96),
+                Color32::from_rgb(212, 220, 232),
+                Color32::from_rgb(238, 242, 248),
+            ),
+            _ => (
+                // Kilo Warm Dark (default)
+                BG_EDITOR,
+                BG_POPUP,
+                BG_INPUT,
+                BG_HOVER,
+                BG_SELECTED,
+                BORDER,
+                BORDER_STRONG,
+                TEXT_PRIMARY,
+                TEXT_BRIGHT,
+            ),
+        }
+    };
 
     if let Ok(mut pal) = ACTIVE_PALETTE.write() {
         let (bar, side, active_line, muted, dim) = if is_light {
@@ -194,7 +203,13 @@ pub fn apply_theme_variant(
                     Color32::from_rgb(142, 156, 176),
                     Color32::from_rgb(100, 114, 134),
                 ),
-                _ => (BG_TITLE_BAR, BG_SIDEBAR, BG_EDITOR_ACTIVE_LINE, TEXT_MUTED, TEXT_DIM),
+                _ => (
+                    BG_TITLE_BAR,
+                    BG_SIDEBAR,
+                    BG_EDITOR_ACTIVE_LINE,
+                    TEXT_MUTED,
+                    TEXT_DIM,
+                ),
             }
         };
         *pal = Palette {
@@ -280,7 +295,8 @@ pub fn apply_theme_variant(
     visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, border_strong);
     visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, text_bright);
 
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 70);
+    visuals.selection.bg_fill =
+        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 70);
     visuals.selection.stroke = Stroke::new(1.0_f32, accent);
     visuals.text_cursor.stroke = Stroke::new(1.8_f32, text_bright);
     visuals.hyperlink_color = accent;
@@ -331,8 +347,7 @@ pub fn build_app_icon() -> egui::IconData {
             let in_bar = x >= size / 4
                 && x <= 3 * size / 4
                 && ((y >= size / 4 && y <= size / 4 + t)
-                    || (y >= size / 2 - (size / 16).max(1)
-                        && y <= size / 2 + (size / 16).max(1))
+                    || (y >= size / 2 - (size / 16).max(1) && y <= size / 2 + (size / 16).max(1))
                     || (y >= 3 * size / 4 - t && y <= 3 * size / 4));
             let in_left = x >= size / 4 && x <= size / 4 + t && y >= size / 4 && y <= 3 * size / 4;
             if in_bar || in_left {
@@ -354,4 +369,3 @@ pub fn build_app_icon() -> egui::IconData {
         height: size as u32,
     }
 }
-

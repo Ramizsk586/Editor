@@ -218,7 +218,14 @@ impl CoderPty {
         }
     }
 
-    pub fn draw(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, cwd: &Path, shell: &str, font_size: f32) {
+    pub fn draw(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        cwd: &Path,
+        shell: &str,
+        font_size: f32,
+    ) {
         let raw_avail = ui.available_size();
         let avail = Vec2::new(raw_avail.x.max(40.0), raw_avail.y.max(40.0));
         let font = FontId::monospace(font_size);
@@ -244,7 +251,12 @@ impl CoderPty {
             self.pending_focus = false;
             resp.request_focus();
         }
-        if resp.clicked() || ui.input(|i| i.pointer.primary_pressed() && i.pointer.hover_pos().is_some_and(|p| rect.contains(p))) {
+        if resp.clicked()
+            || ui.input(|i| {
+                i.pointer.primary_pressed()
+                    && i.pointer.hover_pos().is_some_and(|p| rect.contains(p))
+            })
+        {
             resp.request_focus();
         }
         // Dispatch any queued command (e.g. .bat run) only after ConPTY has finished booting.

@@ -228,8 +228,20 @@ pub fn draw_maximize(ui: &egui::Ui, center: Pos2, maximized: bool, color: Color3
             s,
         );
         let b = Rect::from_center_size(center + Vec2::new(1.4, -1.4), Vec2::splat(7.6));
-        p.line_segment([Pos2::new(b.left() + 1.0, b.top()), Pos2::new(b.right() - 1.5, b.top())], s);
-        p.line_segment([Pos2::new(b.right(), b.top() + 1.5), Pos2::new(b.right(), b.bottom() - 1.0)], s);
+        p.line_segment(
+            [
+                Pos2::new(b.left() + 1.0, b.top()),
+                Pos2::new(b.right() - 1.5, b.top()),
+            ],
+            s,
+        );
+        p.line_segment(
+            [
+                Pos2::new(b.right(), b.top() + 1.5),
+                Pos2::new(b.right(), b.bottom() - 1.0),
+            ],
+            s,
+        );
     } else {
         p.rect_stroke(
             Rect::from_center_size(center, Vec2::splat(9.5)),
@@ -260,7 +272,13 @@ pub fn draw_sidebar_toggle_icon(ui: &egui::Ui, center: Pos2, active: bool, color
             color,
         );
     } else {
-        p.line_segment([Pos2::new(split, r.top() + 0.5), Pos2::new(split, r.bottom() - 0.5)], s);
+        p.line_segment(
+            [
+                Pos2::new(split, r.top() + 0.5),
+                Pos2::new(split, r.bottom() - 0.5),
+            ],
+            s,
+        );
     }
 }
 
@@ -285,7 +303,13 @@ pub fn draw_panel_toggle_icon(ui: &egui::Ui, center: Pos2, active: bool, color: 
             color,
         );
     } else {
-        p.line_segment([Pos2::new(split, r.top() + 0.5), Pos2::new(split, r.bottom() - 0.5)], s);
+        p.line_segment(
+            [
+                Pos2::new(split, r.top() + 0.5),
+                Pos2::new(split, r.bottom() - 0.5),
+            ],
+            s,
+        );
     }
 }
 
@@ -308,8 +332,17 @@ pub fn draw_toolbar_new_file(ui: &egui::Ui, center: Pos2, color: Color32) {
         Rounding::same(1.0),
         s,
     );
-    p.line_segment([center + Vec2::new(-2.8, 0.5), center + Vec2::new(1.8, 0.5)], s);
-    p.line_segment([center + Vec2::new(-0.5, -1.8), center + Vec2::new(-0.5, 2.8)], s);
+    p.line_segment(
+        [center + Vec2::new(-2.8, 0.5), center + Vec2::new(1.8, 0.5)],
+        s,
+    );
+    p.line_segment(
+        [
+            center + Vec2::new(-0.5, -1.8),
+            center + Vec2::new(-0.5, 2.8),
+        ],
+        s,
+    );
 }
 
 pub fn draw_toolbar_new_folder(ui: &egui::Ui, center: Pos2, color: Color32) {
@@ -324,8 +357,14 @@ pub fn draw_toolbar_new_folder(ui: &egui::Ui, center: Pos2, color: Color32) {
         ],
         s,
     );
-    p.line_segment([center + Vec2::new(-2.0, 1.0), center + Vec2::new(2.0, 1.0)], s);
-    p.line_segment([center + Vec2::new(0.0, -1.0), center + Vec2::new(0.0, 3.0)], s);
+    p.line_segment(
+        [center + Vec2::new(-2.0, 1.0), center + Vec2::new(2.0, 1.0)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(0.0, -1.0), center + Vec2::new(0.0, 3.0)],
+        s,
+    );
 }
 
 pub fn draw_toolbar_refresh(ui: &egui::Ui, center: Pos2, color: Color32) {
@@ -371,21 +410,45 @@ pub fn draw_toolbar_collapse(ui: &egui::Ui, center: Pos2, color: Color32) {
         Rounding::same(1.0),
         s,
     );
-    p.line_segment([center + Vec2::new(-3.2, 1.2), center + Vec2::new(0.8, 1.2)], s);
+    p.line_segment(
+        [center + Vec2::new(-3.2, 1.2), center + Vec2::new(0.8, 1.2)],
+        s,
+    );
 }
 
 pub fn draw_toolbar_delete(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.15_f32, color);
-    p.line_segment([center + Vec2::new(-5.0, -3.5), center + Vec2::new(5.0, -3.5)], s);
-    p.line_segment([center + Vec2::new(-2.0, -5.2), center + Vec2::new(2.0, -5.2)], s);
+    p.line_segment(
+        [
+            center + Vec2::new(-5.0, -3.5),
+            center + Vec2::new(5.0, -3.5),
+        ],
+        s,
+    );
+    p.line_segment(
+        [
+            center + Vec2::new(-2.0, -5.2),
+            center + Vec2::new(2.0, -5.2),
+        ],
+        s,
+    );
     p.rect_stroke(
         Rect::from_center_size(center + Vec2::new(0.0, 1.2), Vec2::new(7.5, 8.5)),
         Rounding::same(1.0),
         s,
     );
-    p.line_segment([center + Vec2::new(-1.5, -1.0), center + Vec2::new(-1.5, 3.5)], s);
-    p.line_segment([center + Vec2::new(1.5, -1.0), center + Vec2::new(1.5, 3.5)], s);
+    p.line_segment(
+        [
+            center + Vec2::new(-1.5, -1.0),
+            center + Vec2::new(-1.5, 3.5),
+        ],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(1.5, -1.0), center + Vec2::new(1.5, 3.5)],
+        s,
+    );
 }
 
 pub fn draw_folder_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
@@ -413,16 +476,34 @@ pub fn draw_globe_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.1_f32, color);
     p.circle_stroke(center, 5.2, s);
-    p.line_segment([center + Vec2::new(-5.2, 0.0), center + Vec2::new(5.2, 0.0)], s);
-    p.line_segment([center + Vec2::new(0.0, -5.2), center + Vec2::new(0.0, 5.2)], s);
+    p.line_segment(
+        [center + Vec2::new(-5.2, 0.0), center + Vec2::new(5.2, 0.0)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(0.0, -5.2), center + Vec2::new(0.0, 5.2)],
+        s,
+    );
 }
 
 pub fn draw_command_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.15_f32, color);
-    p.line_segment([center + Vec2::new(-4.5, -3.5), center + Vec2::new(4.5, -3.5)], s);
-    p.line_segment([center + Vec2::new(-4.5, 0.0), center + Vec2::new(4.5, 0.0)], s);
-    p.line_segment([center + Vec2::new(-4.5, 3.5), center + Vec2::new(1.5, 3.5)], s);
+    p.line_segment(
+        [
+            center + Vec2::new(-4.5, -3.5),
+            center + Vec2::new(4.5, -3.5),
+        ],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(-4.5, 0.0), center + Vec2::new(4.5, 0.0)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(-4.5, 3.5), center + Vec2::new(1.5, 3.5)],
+        s,
+    );
 }
 
 pub fn draw_error_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
@@ -441,7 +522,10 @@ pub fn draw_warning_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     p.line_segment([a, b], s);
     p.line_segment([b, c], s);
     p.line_segment([c, a], s);
-    p.line_segment([center + Vec2::new(0.0, -1.6), center + Vec2::new(0.0, 1.4)], s);
+    p.line_segment(
+        [center + Vec2::new(0.0, -1.6), center + Vec2::new(0.0, 1.4)],
+        s,
+    );
     p.circle_filled(center + Vec2::new(0.0, 2.9), 0.7, color);
 }
 
@@ -474,35 +558,86 @@ pub fn draw_dots_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
 pub fn draw_check_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.5_f32, color);
-    p.line_segment([center + Vec2::new(-4.5, 0.0), center + Vec2::new(-1.3, 3.3)], s);
-    p.line_segment([center + Vec2::new(-1.3, 3.3), center + Vec2::new(4.8, -3.5)], s);
+    p.line_segment(
+        [center + Vec2::new(-4.5, 0.0), center + Vec2::new(-1.3, 3.3)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(-1.3, 3.3), center + Vec2::new(4.8, -3.5)],
+        s,
+    );
 }
 
 pub fn draw_clear_results_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.15_f32, color);
-    p.line_segment([center + Vec2::new(-5.0, -3.5), center + Vec2::new(0.5, -3.5)], s);
-    p.line_segment([center + Vec2::new(-5.0, 0.0), center + Vec2::new(2.0, 0.0)], s);
-    p.line_segment([center + Vec2::new(-5.0, 3.5), center + Vec2::new(5.0, 3.5)], s);
+    p.line_segment(
+        [
+            center + Vec2::new(-5.0, -3.5),
+            center + Vec2::new(0.5, -3.5),
+        ],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(-5.0, 0.0), center + Vec2::new(2.0, 0.0)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(-5.0, 3.5), center + Vec2::new(5.0, 3.5)],
+        s,
+    );
     draw_close_x(ui, center + Vec2::new(3.5, -2.5), 2.1, color);
 }
 
 pub fn draw_plus_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.3_f32, color);
-    p.line_segment([center + Vec2::new(-3.8, 0.0), center + Vec2::new(3.8, 0.0)], s);
-    p.line_segment([center + Vec2::new(0.0, -3.8), center + Vec2::new(0.0, 3.8)], s);
+    p.line_segment(
+        [center + Vec2::new(-3.8, 0.0), center + Vec2::new(3.8, 0.0)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(0.0, -3.8), center + Vec2::new(0.0, 3.8)],
+        s,
+    );
 }
 
 pub fn draw_undo_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.2_f32, color);
-    p.line_segment([center + Vec2::new(-4.0, -1.5), center + Vec2::new(2.0, -1.5)], s);
-    p.line_segment([center + Vec2::new(2.0, -1.5), center + Vec2::new(4.0, 0.8)], s);
-    p.line_segment([center + Vec2::new(4.0, 0.8), center + Vec2::new(2.0, 3.2)], s);
-    p.line_segment([center + Vec2::new(2.0, 3.2), center + Vec2::new(-1.5, 3.2)], s);
-    p.line_segment([center + Vec2::new(-4.0, -1.5), center + Vec2::new(-1.8, -3.6)], s);
-    p.line_segment([center + Vec2::new(-4.0, -1.5), center + Vec2::new(-1.8, 0.6)], s);
+    p.line_segment(
+        [
+            center + Vec2::new(-4.0, -1.5),
+            center + Vec2::new(2.0, -1.5),
+        ],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(2.0, -1.5), center + Vec2::new(4.0, 0.8)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(4.0, 0.8), center + Vec2::new(2.0, 3.2)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(2.0, 3.2), center + Vec2::new(-1.5, 3.2)],
+        s,
+    );
+    p.line_segment(
+        [
+            center + Vec2::new(-4.0, -1.5),
+            center + Vec2::new(-1.8, -3.6),
+        ],
+        s,
+    );
+    p.line_segment(
+        [
+            center + Vec2::new(-4.0, -1.5),
+            center + Vec2::new(-1.8, 0.6),
+        ],
+        s,
+    );
 }
 
 pub fn draw_github_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
@@ -524,9 +659,18 @@ pub fn draw_user_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let s = Stroke::new(1.1_f32, color);
     p.circle_stroke(center, 5.4, s);
     p.circle_stroke(center + Vec2::new(0.0, -1.4), 1.7, s);
-    p.line_segment([center + Vec2::new(-2.7, 3.0), center + Vec2::new(-1.8, 1.4)], s);
-    p.line_segment([center + Vec2::new(-1.8, 1.4), center + Vec2::new(1.8, 1.4)], s);
-    p.line_segment([center + Vec2::new(1.8, 1.4), center + Vec2::new(2.7, 3.0)], s);
+    p.line_segment(
+        [center + Vec2::new(-2.7, 3.0), center + Vec2::new(-1.8, 1.4)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(-1.8, 1.4), center + Vec2::new(1.8, 1.4)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(1.8, 1.4), center + Vec2::new(2.7, 3.0)],
+        s,
+    );
 }
 
 pub fn draw_clock_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
@@ -546,9 +690,15 @@ pub fn draw_branch_target_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
 pub fn draw_commit_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.15_f32, color);
-    p.line_segment([center + Vec2::new(0.0, -5.0), center + Vec2::new(0.0, -2.1)], s);
+    p.line_segment(
+        [center + Vec2::new(0.0, -5.0), center + Vec2::new(0.0, -2.1)],
+        s,
+    );
     p.circle_stroke(center, 2.2, s);
-    p.line_segment([center + Vec2::new(0.0, 2.1), center + Vec2::new(0.0, 5.0)], s);
+    p.line_segment(
+        [center + Vec2::new(0.0, 2.1), center + Vec2::new(0.0, 5.0)],
+        s,
+    );
 }
 
 pub fn draw_copy_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
@@ -569,9 +719,18 @@ pub fn draw_copy_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
 pub fn draw_arrow_right_small(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.2_f32, color);
-    p.line_segment([center + Vec2::new(-3.4, 0.0), center + Vec2::new(3.2, 0.0)], s);
-    p.line_segment([center + Vec2::new(0.8, -2.4), center + Vec2::new(3.2, 0.0)], s);
-    p.line_segment([center + Vec2::new(0.8, 2.4), center + Vec2::new(3.2, 0.0)], s);
+    p.line_segment(
+        [center + Vec2::new(-3.4, 0.0), center + Vec2::new(3.2, 0.0)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(0.8, -2.4), center + Vec2::new(3.2, 0.0)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(0.8, 2.4), center + Vec2::new(3.2, 0.0)],
+        s,
+    );
 }
 
 /// Draws VS Code-style double 4-point diamond sparkle icon (AI Generate Commit).
@@ -619,41 +778,96 @@ pub fn draw_palette_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
 pub fn draw_code_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.25_f32, color);
-    p.line_segment([center + Vec2::new(-2.6, -3.4), center + Vec2::new(-5.8, 0.0)], s);
-    p.line_segment([center + Vec2::new(-5.8, 0.0), center + Vec2::new(-2.6, 3.4)], s);
-    p.line_segment([center + Vec2::new(2.6, -3.4), center + Vec2::new(5.8, 0.0)], s);
-    p.line_segment([center + Vec2::new(5.8, 0.0), center + Vec2::new(2.6, 3.4)], s);
-    p.line_segment([center + Vec2::new(1.0, -4.0), center + Vec2::new(-1.0, 4.0)], s);
+    p.line_segment(
+        [
+            center + Vec2::new(-2.6, -3.4),
+            center + Vec2::new(-5.8, 0.0),
+        ],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(-5.8, 0.0), center + Vec2::new(-2.6, 3.4)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(2.6, -3.4), center + Vec2::new(5.8, 0.0)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(5.8, 0.0), center + Vec2::new(2.6, 3.4)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(1.0, -4.0), center + Vec2::new(-1.0, 4.0)],
+        s,
+    );
 }
 
 pub fn draw_terminal_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.2_f32, color);
-    p.rect_stroke(Rect::from_center_size(center, Vec2::new(12.2, 9.8)), Rounding::same(1.6), s);
-    p.line_segment([center + Vec2::new(-3.6, -2.0), center + Vec2::new(-1.2, 0.2)], s);
-    p.line_segment([center + Vec2::new(-1.2, 0.2), center + Vec2::new(-3.6, 2.2)], s);
-    p.line_segment([center + Vec2::new(0.4, 2.2), center + Vec2::new(3.6, 2.2)], s);
+    p.rect_stroke(
+        Rect::from_center_size(center, Vec2::new(12.2, 9.8)),
+        Rounding::same(1.6),
+        s,
+    );
+    p.line_segment(
+        [
+            center + Vec2::new(-3.6, -2.0),
+            center + Vec2::new(-1.2, 0.2),
+        ],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(-1.2, 0.2), center + Vec2::new(-3.6, 2.2)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(0.4, 2.2), center + Vec2::new(3.6, 2.2)],
+        s,
+    );
 }
 
 pub fn draw_keyboard_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.15_f32, color);
-    p.rect_stroke(Rect::from_center_size(center, Vec2::new(13.2, 8.8)), Rounding::same(1.6), s);
+    p.rect_stroke(
+        Rect::from_center_size(center, Vec2::new(13.2, 8.8)),
+        Rounding::same(1.6),
+        s,
+    );
     for dx in [-3.8_f32, -1.2, 1.4, 4.0] {
         p.circle_filled(center + Vec2::new(dx, -1.6), 0.7, color);
     }
-    p.line_segment([center + Vec2::new(-3.4, 1.8), center + Vec2::new(3.4, 1.8)], s);
+    p.line_segment(
+        [center + Vec2::new(-3.4, 1.8), center + Vec2::new(3.4, 1.8)],
+        s,
+    );
 }
 
 pub fn draw_cpu_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.15_f32, color);
-    p.rect_stroke(Rect::from_center_size(center, Vec2::new(8.2, 8.2)), Rounding::same(1.2), s);
-    p.rect_filled(Rect::from_center_size(center, Vec2::new(3.4, 3.4)), Rounding::same(0.5), color);
+    p.rect_stroke(
+        Rect::from_center_size(center, Vec2::new(8.2, 8.2)),
+        Rounding::same(1.2),
+        s,
+    );
+    p.rect_filled(
+        Rect::from_center_size(center, Vec2::new(3.4, 3.4)),
+        Rounding::same(0.5),
+        color,
+    );
     for d in [-2.2_f32, 2.2] {
-        p.line_segment([center + Vec2::new(d, -4.1), center + Vec2::new(d, -6.2)], s);
+        p.line_segment(
+            [center + Vec2::new(d, -4.1), center + Vec2::new(d, -6.2)],
+            s,
+        );
         p.line_segment([center + Vec2::new(d, 4.1), center + Vec2::new(d, 6.2)], s);
-        p.line_segment([center + Vec2::new(-4.1, d), center + Vec2::new(-6.2, d)], s);
+        p.line_segment(
+            [center + Vec2::new(-4.1, d), center + Vec2::new(-6.2, d)],
+            s,
+        );
         p.line_segment([center + Vec2::new(4.1, d), center + Vec2::new(6.2, d)], s);
     }
 }
@@ -661,15 +875,42 @@ pub fn draw_cpu_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
 pub fn draw_eye_icon(ui: &egui::Ui, center: Pos2, open: bool, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.15_f32, color);
-    p.line_segment([center + Vec2::new(-5.8, 0.0), center + Vec2::new(-2.2, -3.2)], s);
-    p.line_segment([center + Vec2::new(-2.2, -3.2), center + Vec2::new(2.2, -3.2)], s);
-    p.line_segment([center + Vec2::new(2.2, -3.2), center + Vec2::new(5.8, 0.0)], s);
-    p.line_segment([center + Vec2::new(5.8, 0.0), center + Vec2::new(2.2, 3.2)], s);
-    p.line_segment([center + Vec2::new(2.2, 3.2), center + Vec2::new(-2.2, 3.2)], s);
-    p.line_segment([center + Vec2::new(-2.2, 3.2), center + Vec2::new(-5.8, 0.0)], s);
+    p.line_segment(
+        [
+            center + Vec2::new(-5.8, 0.0),
+            center + Vec2::new(-2.2, -3.2),
+        ],
+        s,
+    );
+    p.line_segment(
+        [
+            center + Vec2::new(-2.2, -3.2),
+            center + Vec2::new(2.2, -3.2),
+        ],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(2.2, -3.2), center + Vec2::new(5.8, 0.0)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(5.8, 0.0), center + Vec2::new(2.2, 3.2)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(2.2, 3.2), center + Vec2::new(-2.2, 3.2)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(-2.2, 3.2), center + Vec2::new(-5.8, 0.0)],
+        s,
+    );
     p.circle_filled(center, 1.7, color);
     if !open {
-        p.line_segment([center + Vec2::new(-4.8, 4.0), center + Vec2::new(4.8, -4.0)], s);
+        p.line_segment(
+            [center + Vec2::new(-4.8, 4.0), center + Vec2::new(4.8, -4.0)],
+            s,
+        );
     }
 }
 
@@ -687,25 +928,54 @@ pub fn draw_sun_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
 pub fn draw_moon_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     p.circle_filled(center, 4.5, color);
-    p.circle_filled(center + Vec2::new(2.1, -1.6), 4.0, Color32::from_rgb(28, 28, 25));
+    p.circle_filled(
+        center + Vec2::new(2.1, -1.6),
+        4.0,
+        Color32::from_rgb(28, 28, 25),
+    );
 }
 
 pub fn draw_monitor_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.1_f32, color);
-    p.rect_stroke(Rect::from_center_size(center + Vec2::new(0.0, -1.0), Vec2::new(10.8, 7.2)), Rounding::same(1.0), s);
-    p.line_segment([center + Vec2::new(0.0, 2.6), center + Vec2::new(0.0, 4.8)], s);
-    p.line_segment([center + Vec2::new(-3.0, 4.8), center + Vec2::new(3.0, 4.8)], s);
+    p.rect_stroke(
+        Rect::from_center_size(center + Vec2::new(0.0, -1.0), Vec2::new(10.8, 7.2)),
+        Rounding::same(1.0),
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(0.0, 2.6), center + Vec2::new(0.0, 4.8)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(-3.0, 4.8), center + Vec2::new(3.0, 4.8)],
+        s,
+    );
 }
 
 pub fn draw_edit_pencil_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.15_f32, color);
-    p.line_segment([center + Vec2::new(-4.2, 4.2), center + Vec2::new(3.4, -3.4)], s);
-    p.line_segment([center + Vec2::new(-2.8, 4.6), center + Vec2::new(4.6, -2.8)], s);
-    p.line_segment([center + Vec2::new(-4.2, 4.2), center + Vec2::new(-4.8, 5.2)], s);
-    p.line_segment([center + Vec2::new(-2.8, 4.6), center + Vec2::new(-4.8, 5.2)], s);
-    p.line_segment([center + Vec2::new(3.4, -3.4), center + Vec2::new(4.6, -2.8)], s);
+    p.line_segment(
+        [center + Vec2::new(-4.2, 4.2), center + Vec2::new(3.4, -3.4)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(-2.8, 4.6), center + Vec2::new(4.6, -2.8)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(-4.2, 4.2), center + Vec2::new(-4.8, 5.2)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(-2.8, 4.6), center + Vec2::new(-4.8, 5.2)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(3.4, -3.4), center + Vec2::new(4.6, -2.8)],
+        s,
+    );
 }
 
 pub fn draw_server_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
@@ -728,8 +998,14 @@ pub fn draw_server_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
 pub fn draw_arrow_left_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
     let p = ui.painter();
     let s = Stroke::new(1.3_f32, color);
-    p.line_segment([center + Vec2::new(2.2, -4.4), center + Vec2::new(-2.2, 0.0)], s);
-    p.line_segment([center + Vec2::new(-2.2, 0.0), center + Vec2::new(2.2, 4.4)], s);
+    p.line_segment(
+        [center + Vec2::new(2.2, -4.4), center + Vec2::new(-2.2, 0.0)],
+        s,
+    );
+    p.line_segment(
+        [center + Vec2::new(-2.2, 0.0), center + Vec2::new(2.2, 4.4)],
+        s,
+    );
 }
 
 pub fn draw_autocomplete_kind_icon(ui: &egui::Ui, center: Pos2, kind: &str) {
@@ -766,7 +1042,10 @@ pub fn draw_autocomplete_kind_icon(ui: &egui::Ui, center: Pos2, kind: &str) {
                 Rounding::same(1.5),
                 s,
             );
-            p.line_segment([center + Vec2::new(-2.8, 0.0), center + Vec2::new(2.8, 0.0)], s);
+            p.line_segment(
+                [center + Vec2::new(-2.8, 0.0), center + Vec2::new(2.8, 0.0)],
+                s,
+            );
         }
         _ => {
             // Variable icon (light blue box)
@@ -776,7 +1055,10 @@ pub fn draw_autocomplete_kind_icon(ui: &egui::Ui, center: Pos2, kind: &str) {
                 Rounding::same(1.0),
                 s,
             );
-            p.line_segment([center + Vec2::new(-2.5, 0.0), center + Vec2::new(2.5, 0.0)], s);
+            p.line_segment(
+                [center + Vec2::new(-2.5, 0.0), center + Vec2::new(2.5, 0.0)],
+                s,
+            );
         }
     }
 }
@@ -798,8 +1080,17 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
     if fname == ".gitignore" || fname == ".gitattributes" || fname == ".gitmodules" {
         let col = Color32::from_rgb(240, 80, 50);
         let s = Stroke::new(1.25_f32, col);
-        p.line_segment([center + Vec2::new(-2.8, -3.6), center + Vec2::new(-2.8, 3.6)], s);
-        p.line_segment([center + Vec2::new(-2.8, 0.2), center + Vec2::new(2.8, -2.6)], s);
+        p.line_segment(
+            [
+                center + Vec2::new(-2.8, -3.6),
+                center + Vec2::new(-2.8, 3.6),
+            ],
+            s,
+        );
+        p.line_segment(
+            [center + Vec2::new(-2.8, 0.2), center + Vec2::new(2.8, -2.6)],
+            s,
+        );
         p.circle_filled(center + Vec2::new(-2.8, -3.6), 1.4, col);
         p.circle_filled(center + Vec2::new(-2.8, 3.6), 1.4, col);
         p.circle_filled(center + Vec2::new(2.8, -2.6), 1.4, col);
@@ -807,7 +1098,13 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
     }
     if fname == "dockerfile" || fname.starts_with("dockerfile.") {
         let blue = Color32::from_rgb(36, 150, 237);
-        for (dx, dy) in [(-3.0, -1.5), (0.0, -1.5), (3.0, -1.5), (-1.5, 1.0), (1.5, 1.0)] {
+        for (dx, dy) in [
+            (-3.0, -1.5),
+            (0.0, -1.5),
+            (3.0, -1.5),
+            (-1.5, 1.0),
+            (1.5, 1.0),
+        ] {
             p.rect_filled(
                 Rect::from_center_size(center + Vec2::new(dx, dy), Vec2::new(2.4, 2.0)),
                 Rounding::same(0.3),
@@ -825,8 +1122,14 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
         let s = Stroke::new(1.2_f32, gold);
         p.circle_stroke(center + Vec2::new(0.0, -1.6), 3.4, s);
         p.circle_filled(center + Vec2::new(0.0, -1.6), 1.3, gold);
-        p.line_segment([center + Vec2::new(-1.8, 1.5), center + Vec2::new(-2.4, 5.2)], s);
-        p.line_segment([center + Vec2::new(1.8, 1.5), center + Vec2::new(2.4, 5.2)], s);
+        p.line_segment(
+            [center + Vec2::new(-1.8, 1.5), center + Vec2::new(-2.4, 5.2)],
+            s,
+        );
+        p.line_segment(
+            [center + Vec2::new(1.8, 1.5), center + Vec2::new(2.4, 5.2)],
+            s,
+        );
         return;
     }
 
@@ -865,22 +1168,31 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
             for line_idx in 0..=5u32 {
                 let y_offset = -3.5 + (line_idx as f32) * 1.9;
                 // Left rule line (dashed style with small gaps)
-                p.line_segment([
-                    center + Vec2::new(-5.0, y_offset),
-                    center + Vec2::new(-1.5, y_offset),
-                ], Stroke::new(line_width, line_col));
+                p.line_segment(
+                    [
+                        center + Vec2::new(-5.0, y_offset),
+                        center + Vec2::new(-1.5, y_offset),
+                    ],
+                    Stroke::new(line_width, line_col),
+                );
                 // Right rule line
-                p.line_segment([
-                    center + Vec2::new(1.5, y_offset),
-                    center + Vec2::new(5.0, y_offset),
-                ], Stroke::new(line_width, line_col));
+                p.line_segment(
+                    [
+                        center + Vec2::new(1.5, y_offset),
+                        center + Vec2::new(5.0, y_offset),
+                    ],
+                    Stroke::new(line_width, line_col),
+                );
             }
 
             // Top margin line
-            p.line_segment([
-                center + Vec2::new(-5.0, -4.5),
-                center + Vec2::new(5.0, -4.5),
-            ], Stroke::new(1.2_f32, ruled_gray));
+            p.line_segment(
+                [
+                    center + Vec2::new(-5.0, -4.5),
+                    center + Vec2::new(5.0, -4.5),
+                ],
+                Stroke::new(1.2_f32, ruled_gray),
+            );
 
             // Small decorative dot near top-right of cover
             p.circle_filled(center + Vec2::new(4.8, -0.8), 0.4, ruled_gray);
@@ -944,23 +1256,57 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
             let s = Stroke::new(1.15_f32, col);
             let r = Rect::from_center_size(center, Vec2::new(11.0, 9.0));
             p.rect_stroke(r, Rounding::same(1.5), s);
-            p.line_segment([r.left_top() + Vec2::new(0.0, 2.2), r.right_top() + Vec2::new(0.0, 2.2)], Stroke::new(0.9_f32, col));
+            p.line_segment(
+                [
+                    r.left_top() + Vec2::new(0.0, 2.2),
+                    r.right_top() + Vec2::new(0.0, 2.2),
+                ],
+                Stroke::new(0.9_f32, col),
+            );
             // `>` chevron
-            p.line_segment([center + Vec2::new(-3.4, -0.8), center + Vec2::new(-1.2, 1.0)], s);
-            p.line_segment([center + Vec2::new(-1.2, 1.0), center + Vec2::new(-3.4, 2.8)], s);
+            p.line_segment(
+                [
+                    center + Vec2::new(-3.4, -0.8),
+                    center + Vec2::new(-1.2, 1.0),
+                ],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-1.2, 1.0), center + Vec2::new(-3.4, 2.8)],
+                s,
+            );
             // `_` cursor
-            p.line_segment([center + Vec2::new(0.2, 2.6), center + Vec2::new(3.4, 2.6)], s);
+            p.line_segment(
+                [center + Vec2::new(0.2, 2.6), center + Vec2::new(3.4, 2.6)],
+                s,
+            );
         }
         "ps1" | "psm1" => {
             // PowerShell blue terminal prompt
             let col = Color32::from_rgb(86, 156, 214);
             let s = Stroke::new(1.2_f32, col);
             let r = Rect::from_center_size(center, Vec2::new(11.0, 9.0));
-            p.rect_filled(r, Rounding::same(1.5), Color32::from_rgba_unmultiplied(86, 156, 214, 48));
+            p.rect_filled(
+                r,
+                Rounding::same(1.5),
+                Color32::from_rgba_unmultiplied(86, 156, 214, 48),
+            );
             p.rect_stroke(r, Rounding::same(1.5), s);
-            p.line_segment([center + Vec2::new(-3.0, -2.0), center + Vec2::new(-0.2, 0.2)], s);
-            p.line_segment([center + Vec2::new(-0.2, 0.2), center + Vec2::new(-3.0, 2.4)], s);
-            p.line_segment([center + Vec2::new(0.8, 2.2), center + Vec2::new(3.4, 2.2)], s);
+            p.line_segment(
+                [
+                    center + Vec2::new(-3.0, -2.0),
+                    center + Vec2::new(-0.2, 0.2),
+                ],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-0.2, 0.2), center + Vec2::new(-3.0, 2.4)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(0.8, 2.2), center + Vec2::new(3.4, 2.2)],
+                s,
+            );
         }
         "sh" | "bash" | "zsh" => {
             // Shell script green terminal prompt
@@ -968,37 +1314,94 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
             let s = Stroke::new(1.2_f32, col);
             let r = Rect::from_center_size(center, Vec2::new(11.0, 9.0));
             p.rect_stroke(r, Rounding::same(1.5), s);
-            p.line_segment([center + Vec2::new(-3.2, -1.8), center + Vec2::new(-0.6, 0.2)], s);
-            p.line_segment([center + Vec2::new(-0.6, 0.2), center + Vec2::new(-3.2, 2.2)], s);
-            p.line_segment([center + Vec2::new(0.5, 2.2), center + Vec2::new(3.4, 2.2)], s);
+            p.line_segment(
+                [
+                    center + Vec2::new(-3.2, -1.8),
+                    center + Vec2::new(-0.6, 0.2),
+                ],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-0.6, 0.2), center + Vec2::new(-3.2, 2.2)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(0.5, 2.2), center + Vec2::new(3.4, 2.2)],
+                s,
+            );
         }
         "html" | "htm" => {
             // Orange HTML shield with crisp `< >` angle brackets
             let col = Color32::from_rgb(227, 79, 38);
             let s = Stroke::new(1.3_f32, col);
-            p.line_segment([center + Vec2::new(-2.0, -3.4), center + Vec2::new(-5.0, 0.0)], s);
-            p.line_segment([center + Vec2::new(-5.0, 0.0), center + Vec2::new(-2.0, 3.4)], s);
-            p.line_segment([center + Vec2::new(2.0, -3.4), center + Vec2::new(5.0, 0.0)], s);
-            p.line_segment([center + Vec2::new(5.0, 0.0), center + Vec2::new(2.0, 3.4)], s);
-            p.line_segment([center + Vec2::new(1.0, -4.0), center + Vec2::new(-1.0, 4.0)], Stroke::new(1.15_f32, col));
+            p.line_segment(
+                [
+                    center + Vec2::new(-2.0, -3.4),
+                    center + Vec2::new(-5.0, 0.0),
+                ],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-5.0, 0.0), center + Vec2::new(-2.0, 3.4)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(2.0, -3.4), center + Vec2::new(5.0, 0.0)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(5.0, 0.0), center + Vec2::new(2.0, 3.4)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(1.0, -4.0), center + Vec2::new(-1.0, 4.0)],
+                Stroke::new(1.15_f32, col),
+            );
         }
         "xml" => {
             // Amber-orange XML angled tag
             let col = Color32::from_rgb(229, 138, 62);
             let s = Stroke::new(1.25_f32, col);
-            p.line_segment([center + Vec2::new(-2.2, -3.2), center + Vec2::new(-5.0, 0.0)], s);
-            p.line_segment([center + Vec2::new(-5.0, 0.0), center + Vec2::new(-2.2, 3.2)], s);
-            p.line_segment([center + Vec2::new(2.2, -3.2), center + Vec2::new(5.0, 0.0)], s);
-            p.line_segment([center + Vec2::new(5.0, 0.0), center + Vec2::new(2.2, 3.2)], s);
+            p.line_segment(
+                [
+                    center + Vec2::new(-2.2, -3.2),
+                    center + Vec2::new(-5.0, 0.0),
+                ],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-5.0, 0.0), center + Vec2::new(-2.2, 3.2)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(2.2, -3.2), center + Vec2::new(5.0, 0.0)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(5.0, 0.0), center + Vec2::new(2.2, 3.2)],
+                s,
+            );
             p.circle_filled(center, 1.1, col);
         }
         "svg" => {
             // Vector node / bezier curve icon
             let col = Color32::from_rgb(255, 177, 59);
             let s = Stroke::new(1.1_f32, col);
-            p.line_segment([center + Vec2::new(-4.0, 3.2), center + Vec2::new(0.0, -3.6)], s);
-            p.line_segment([center + Vec2::new(0.0, -3.6), center + Vec2::new(4.0, 3.2)], s);
-            p.line_segment([center + Vec2::new(-4.0, -3.6), center + Vec2::new(4.0, -3.6)], Stroke::new(0.9_f32, col));
+            p.line_segment(
+                [center + Vec2::new(-4.0, 3.2), center + Vec2::new(0.0, -3.6)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(0.0, -3.6), center + Vec2::new(4.0, 3.2)],
+                s,
+            );
+            p.line_segment(
+                [
+                    center + Vec2::new(-4.0, -3.6),
+                    center + Vec2::new(4.0, -3.6),
+                ],
+                Stroke::new(0.9_f32, col),
+            );
             p.circle_filled(center + Vec2::new(-4.0, 3.2), 1.3, col);
             p.circle_filled(center + Vec2::new(4.0, 3.2), 1.3, col);
             p.circle_filled(center + Vec2::new(0.0, -3.6), 1.4, col);
@@ -1011,29 +1414,82 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
                 Color32::from_rgb(66, 165, 245)
             };
             let s = Stroke::new(1.3_f32, col);
-            p.line_segment([center + Vec2::new(-1.8, -4.6), center + Vec2::new(-2.4, 4.6)], s);
-            p.line_segment([center + Vec2::new(2.4, -4.6), center + Vec2::new(1.8, 4.6)], s);
-            p.line_segment([center + Vec2::new(-4.6, -1.8), center + Vec2::new(4.6, -1.8)], s);
-            p.line_segment([center + Vec2::new(-4.6, 1.8), center + Vec2::new(4.6, 1.8)], s);
+            p.line_segment(
+                [
+                    center + Vec2::new(-1.8, -4.6),
+                    center + Vec2::new(-2.4, 4.6),
+                ],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(2.4, -4.6), center + Vec2::new(1.8, 4.6)],
+                s,
+            );
+            p.line_segment(
+                [
+                    center + Vec2::new(-4.6, -1.8),
+                    center + Vec2::new(4.6, -1.8),
+                ],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-4.6, 1.8), center + Vec2::new(4.6, 1.8)],
+                s,
+            );
         }
         "js" | "mjs" | "cjs" => {
             // Yellow rounded square with abstract JS wave
             let c = Color32::from_rgb(240, 219, 79);
             let dark = Color32::from_rgb(32, 32, 28);
-            p.rect_filled(Rect::from_center_size(center, Vec2::splat(10.0)), Rounding::same(1.8), c);
-            p.line_segment([center + Vec2::new(-2.6, 1.8), center + Vec2::new(-1.2, 3.0)], Stroke::new(1.35_f32, dark));
-            p.line_segment([center + Vec2::new(-1.2, 3.0), center + Vec2::new(0.0, 1.8)], Stroke::new(1.35_f32, dark));
-            p.line_segment([center + Vec2::new(0.0, 1.8), center + Vec2::new(0.0, -2.8)], Stroke::new(1.35_f32, dark));
-            p.line_segment([center + Vec2::new(1.4, -1.6), center + Vec2::new(3.2, -1.6)], Stroke::new(1.2_f32, dark));
-            p.line_segment([center + Vec2::new(1.4, 2.2), center + Vec2::new(3.2, 2.2)], Stroke::new(1.2_f32, dark));
+            p.rect_filled(
+                Rect::from_center_size(center, Vec2::splat(10.0)),
+                Rounding::same(1.8),
+                c,
+            );
+            p.line_segment(
+                [center + Vec2::new(-2.6, 1.8), center + Vec2::new(-1.2, 3.0)],
+                Stroke::new(1.35_f32, dark),
+            );
+            p.line_segment(
+                [center + Vec2::new(-1.2, 3.0), center + Vec2::new(0.0, 1.8)],
+                Stroke::new(1.35_f32, dark),
+            );
+            p.line_segment(
+                [center + Vec2::new(0.0, 1.8), center + Vec2::new(0.0, -2.8)],
+                Stroke::new(1.35_f32, dark),
+            );
+            p.line_segment(
+                [center + Vec2::new(1.4, -1.6), center + Vec2::new(3.2, -1.6)],
+                Stroke::new(1.2_f32, dark),
+            );
+            p.line_segment(
+                [center + Vec2::new(1.4, 2.2), center + Vec2::new(3.2, 2.2)],
+                Stroke::new(1.2_f32, dark),
+            );
         }
         "ts" | "mts" | "cts" => {
             // Blue rounded square with abstract geometric T-bar
             let c = Color32::from_rgb(49, 120, 198);
             let white = Color32::WHITE;
-            p.rect_filled(Rect::from_center_size(center, Vec2::splat(10.0)), Rounding::same(1.8), c);
-            p.line_segment([center + Vec2::new(-3.2, -1.8), center + Vec2::new(2.2, -1.8)], Stroke::new(1.4_f32, white));
-            p.line_segment([center + Vec2::new(-0.5, -1.8), center + Vec2::new(-0.5, 3.0)], Stroke::new(1.4_f32, white));
+            p.rect_filled(
+                Rect::from_center_size(center, Vec2::splat(10.0)),
+                Rounding::same(1.8),
+                c,
+            );
+            p.line_segment(
+                [
+                    center + Vec2::new(-3.2, -1.8),
+                    center + Vec2::new(2.2, -1.8),
+                ],
+                Stroke::new(1.4_f32, white),
+            );
+            p.line_segment(
+                [
+                    center + Vec2::new(-0.5, -1.8),
+                    center + Vec2::new(-0.5, 3.0),
+                ],
+                Stroke::new(1.4_f32, white),
+            );
         }
         "jsx" | "tsx" => {
             // Cyan React atom rings
@@ -1060,18 +1516,63 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
         "json" | "jsonc" => {
             // Yellow curly braces `{ }`
             let s = Stroke::new(1.25_f32, Color32::from_rgb(203, 203, 65));
-            p.line_segment([center + Vec2::new(-1.5, -4.5), center + Vec2::new(-3.8, -2.5)], s);
-            p.line_segment([center + Vec2::new(-3.8, -2.5), center + Vec2::new(-3.8, -0.5)], s);
-            p.line_segment([center + Vec2::new(-3.8, -0.5), center + Vec2::new(-5.0, 0.0)], s);
-            p.line_segment([center + Vec2::new(-5.0, 0.0), center + Vec2::new(-3.8, 0.5)], s);
-            p.line_segment([center + Vec2::new(-3.8, 0.5), center + Vec2::new(-3.8, 2.5)], s);
-            p.line_segment([center + Vec2::new(-3.8, 2.5), center + Vec2::new(-1.5, 4.5)], s);
-            p.line_segment([center + Vec2::new(1.5, -4.5), center + Vec2::new(3.8, -2.5)], s);
-            p.line_segment([center + Vec2::new(3.8, -2.5), center + Vec2::new(3.8, -0.5)], s);
-            p.line_segment([center + Vec2::new(3.8, -0.5), center + Vec2::new(5.0, 0.0)], s);
-            p.line_segment([center + Vec2::new(5.0, 0.0), center + Vec2::new(3.8, 0.5)], s);
-            p.line_segment([center + Vec2::new(3.8, 0.5), center + Vec2::new(3.8, 2.5)], s);
-            p.line_segment([center + Vec2::new(3.8, 2.5), center + Vec2::new(1.5, 4.5)], s);
+            p.line_segment(
+                [
+                    center + Vec2::new(-1.5, -4.5),
+                    center + Vec2::new(-3.8, -2.5),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    center + Vec2::new(-3.8, -2.5),
+                    center + Vec2::new(-3.8, -0.5),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    center + Vec2::new(-3.8, -0.5),
+                    center + Vec2::new(-5.0, 0.0),
+                ],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-5.0, 0.0), center + Vec2::new(-3.8, 0.5)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-3.8, 0.5), center + Vec2::new(-3.8, 2.5)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-3.8, 2.5), center + Vec2::new(-1.5, 4.5)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(1.5, -4.5), center + Vec2::new(3.8, -2.5)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(3.8, -2.5), center + Vec2::new(3.8, -0.5)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(3.8, -0.5), center + Vec2::new(5.0, 0.0)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(5.0, 0.0), center + Vec2::new(3.8, 0.5)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(3.8, 0.5), center + Vec2::new(3.8, 2.5)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(3.8, 2.5), center + Vec2::new(1.5, 4.5)],
+                s,
+            );
         }
         "toml" | "yaml" | "yml" | "ini" | "cfg" => {
             // Config sliders
@@ -1081,9 +1582,21 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
                 _ => Color32::from_rgb(168, 168, 158),
             };
             let s = Stroke::new(1.2_f32, col);
-            p.line_segment([center + Vec2::new(-4.5, -3.2), center + Vec2::new(4.5, -3.2)], s);
-            p.line_segment([center + Vec2::new(-4.5, 0.0), center + Vec2::new(4.5, 0.0)], s);
-            p.line_segment([center + Vec2::new(-4.5, 3.2), center + Vec2::new(4.5, 3.2)], s);
+            p.line_segment(
+                [
+                    center + Vec2::new(-4.5, -3.2),
+                    center + Vec2::new(4.5, -3.2),
+                ],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-4.5, 0.0), center + Vec2::new(4.5, 0.0)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-4.5, 3.2), center + Vec2::new(4.5, 3.2)],
+                s,
+            );
             p.circle_filled(center + Vec2::new(-1.5, -3.2), 1.4, col);
             p.circle_filled(center + Vec2::new(2.0, 0.0), 1.4, col);
             p.circle_filled(center + Vec2::new(-0.5, 3.2), 1.4, col);
@@ -1093,9 +1606,18 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
             let col = Color32::from_rgb(234, 179, 8);
             let s = Stroke::new(1.25_f32, col);
             p.circle_stroke(center + Vec2::new(-2.4, 0.0), 2.5, s);
-            p.line_segment([center + Vec2::new(0.1, 0.0), center + Vec2::new(4.8, 0.0)], s);
-            p.line_segment([center + Vec2::new(3.0, 0.0), center + Vec2::new(3.0, 2.4)], s);
-            p.line_segment([center + Vec2::new(4.6, 0.0), center + Vec2::new(4.6, 1.8)], s);
+            p.line_segment(
+                [center + Vec2::new(0.1, 0.0), center + Vec2::new(4.8, 0.0)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(3.0, 0.0), center + Vec2::new(3.0, 2.4)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(4.6, 0.0), center + Vec2::new(4.6, 1.8)],
+                s,
+            );
         }
         "lock" => {
             // Padlock icon for lockfiles
@@ -1106,9 +1628,24 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
                 Rounding::same(1.2),
                 col,
             );
-            p.line_segment([center + Vec2::new(-2.1, -0.8), center + Vec2::new(-2.1, -3.2)], s);
-            p.line_segment([center + Vec2::new(-2.1, -3.2), center + Vec2::new(2.1, -3.2)], s);
-            p.line_segment([center + Vec2::new(2.1, -3.2), center + Vec2::new(2.1, -0.8)], s);
+            p.line_segment(
+                [
+                    center + Vec2::new(-2.1, -0.8),
+                    center + Vec2::new(-2.1, -3.2),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    center + Vec2::new(-2.1, -3.2),
+                    center + Vec2::new(2.1, -3.2),
+                ],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(2.1, -3.2), center + Vec2::new(2.1, -0.8)],
+                s,
+            );
         }
         "md" | "markdown" | "rst" => {
             // Sky-blue Markdown frame with geometric down-arrow + zigzag peak
@@ -1117,14 +1654,47 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
             let r = Rect::from_center_size(center, Vec2::new(11.4, 8.2));
             p.rect_stroke(r, Rounding::same(1.3), s);
             // Left zigzag
-            p.line_segment([center + Vec2::new(-4.0, 2.0), center + Vec2::new(-4.0, -2.0)], s);
-            p.line_segment([center + Vec2::new(-4.0, -2.0), center + Vec2::new(-2.3, 0.0)], s);
-            p.line_segment([center + Vec2::new(-2.3, 0.0), center + Vec2::new(-0.6, -2.0)], s);
-            p.line_segment([center + Vec2::new(-0.6, -2.0), center + Vec2::new(-0.6, 2.0)], s);
+            p.line_segment(
+                [
+                    center + Vec2::new(-4.0, 2.0),
+                    center + Vec2::new(-4.0, -2.0),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    center + Vec2::new(-4.0, -2.0),
+                    center + Vec2::new(-2.3, 0.0),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    center + Vec2::new(-2.3, 0.0),
+                    center + Vec2::new(-0.6, -2.0),
+                ],
+                s,
+            );
+            p.line_segment(
+                [
+                    center + Vec2::new(-0.6, -2.0),
+                    center + Vec2::new(-0.6, 2.0),
+                ],
+                s,
+            );
             // Right down-arrow
-            p.line_segment([center + Vec2::new(2.8, -2.2), center + Vec2::new(2.8, 2.0)], s);
-            p.line_segment([center + Vec2::new(1.4, 0.6), center + Vec2::new(2.8, 2.0)], s);
-            p.line_segment([center + Vec2::new(4.2, 0.6), center + Vec2::new(2.8, 2.0)], s);
+            p.line_segment(
+                [center + Vec2::new(2.8, -2.2), center + Vec2::new(2.8, 2.0)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(1.4, 0.6), center + Vec2::new(2.8, 2.0)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(4.2, 0.6), center + Vec2::new(2.8, 2.0)],
+                s,
+            );
         }
         "txt" | "log" => {
             // Soft gray lined document
@@ -1135,9 +1705,21 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
                 Rounding::same(1.2),
                 s,
             );
-            p.line_segment([center + Vec2::new(-2.8, -2.6), center + Vec2::new(2.8, -2.6)], s);
-            p.line_segment([center + Vec2::new(-2.8, 0.0), center + Vec2::new(2.8, 0.0)], s);
-            p.line_segment([center + Vec2::new(-2.8, 2.6), center + Vec2::new(1.4, 2.6)], s);
+            p.line_segment(
+                [
+                    center + Vec2::new(-2.8, -2.6),
+                    center + Vec2::new(2.8, -2.6),
+                ],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-2.8, 0.0), center + Vec2::new(2.8, 0.0)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-2.8, 2.6), center + Vec2::new(1.4, 2.6)],
+                s,
+            );
         }
         "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "cs" => {
             // Blue hexagon badge with pure vector `+` bars for C++/C#
@@ -1156,8 +1738,14 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
             }
             p.add(egui::Shape::line(pts, s));
             if matches!(ext.as_str(), "cpp" | "cc" | "cxx" | "hpp" | "cs") {
-                p.line_segment([center + Vec2::new(-2.0, 0.0), center + Vec2::new(2.0, 0.0)], s);
-                p.line_segment([center + Vec2::new(0.0, -2.0), center + Vec2::new(0.0, 2.0)], s);
+                p.line_segment(
+                    [center + Vec2::new(-2.0, 0.0), center + Vec2::new(2.0, 0.0)],
+                    s,
+                );
+                p.line_segment(
+                    [center + Vec2::new(0.0, -2.0), center + Vec2::new(0.0, 2.0)],
+                    s,
+                );
             } else {
                 p.circle_filled(center, 1.8, col);
             }
@@ -1166,9 +1754,22 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
             // Database cylinder stack
             let col = Color32::from_rgb(230, 162, 60);
             let s = Stroke::new(1.1_f32, col);
-            p.rect_stroke(Rect::from_center_size(center, Vec2::new(8.6, 8.6)), Rounding::same(2.6), s);
-            p.line_segment([center + Vec2::new(-4.3, -1.3), center + Vec2::new(4.3, -1.3)], s);
-            p.line_segment([center + Vec2::new(-4.3, 1.6), center + Vec2::new(4.3, 1.6)], s);
+            p.rect_stroke(
+                Rect::from_center_size(center, Vec2::new(8.6, 8.6)),
+                Rounding::same(2.6),
+                s,
+            );
+            p.line_segment(
+                [
+                    center + Vec2::new(-4.3, -1.3),
+                    center + Vec2::new(4.3, -1.3),
+                ],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-4.3, 1.6), center + Vec2::new(4.3, 1.6)],
+                s,
+            );
         }
         "java" | "kt" | "kts" => {
             // Coffee cup (Java) / geometric diamond (Kotlin)
@@ -1180,10 +1781,25 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
                     Rounding::same(1.5),
                     s,
                 );
-                p.line_segment([center + Vec2::new(-1.8, -4.4), center + Vec2::new(-1.8, -2.0)], s);
-                p.line_segment([center + Vec2::new(0.8, -4.4), center + Vec2::new(0.8, -2.0)], s);
-                p.line_segment([center + Vec2::new(3.0, 0.2), center + Vec2::new(4.4, 1.6)], s);
-                p.line_segment([center + Vec2::new(4.4, 1.6), center + Vec2::new(3.0, 3.0)], s);
+                p.line_segment(
+                    [
+                        center + Vec2::new(-1.8, -4.4),
+                        center + Vec2::new(-1.8, -2.0),
+                    ],
+                    s,
+                );
+                p.line_segment(
+                    [center + Vec2::new(0.8, -4.4), center + Vec2::new(0.8, -2.0)],
+                    s,
+                );
+                p.line_segment(
+                    [center + Vec2::new(3.0, 0.2), center + Vec2::new(4.4, 1.6)],
+                    s,
+                );
+                p.line_segment(
+                    [center + Vec2::new(4.4, 1.6), center + Vec2::new(3.0, 3.0)],
+                    s,
+                );
             } else {
                 let col = Color32::from_rgb(169, 123, 255);
                 let r = Rect::from_center_size(center, Vec2::splat(8.8));
@@ -1197,8 +1813,17 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
             let col = Color32::from_rgb(0, 173, 216);
             let s = Stroke::new(1.3_f32, col);
             p.circle_stroke(center + Vec2::new(1.0, 0.0), 3.8, s);
-            p.line_segment([center + Vec2::new(-5.2, -1.6), center + Vec2::new(-2.8, -1.6)], s);
-            p.line_segment([center + Vec2::new(-4.8, 1.6), center + Vec2::new(-2.4, 1.6)], s);
+            p.line_segment(
+                [
+                    center + Vec2::new(-5.2, -1.6),
+                    center + Vec2::new(-2.8, -1.6),
+                ],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-4.8, 1.6), center + Vec2::new(-2.4, 1.6)],
+                s,
+            );
         }
         "rb" => {
             // Ruby red gem polygon
@@ -1215,7 +1840,13 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
             for w in pts.windows(2) {
                 p.line_segment([w[0], w[1]], s);
             }
-            p.line_segment([center + Vec2::new(-5.0, -0.8), center + Vec2::new(5.0, -0.8)], s);
+            p.line_segment(
+                [
+                    center + Vec2::new(-5.0, -0.8),
+                    center + Vec2::new(5.0, -0.8),
+                ],
+                s,
+            );
         }
         "lua" => {
             // Deep blue crescent moon + satellite dot
@@ -1233,9 +1864,21 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
                 s,
             );
             p.circle_filled(center + Vec2::new(-2.4, -1.6), 1.15, col);
-            p.line_segment([center + Vec2::new(-3.8, 3.0), center + Vec2::new(-0.5, -0.2)], s);
-            p.line_segment([center + Vec2::new(-0.5, -0.2), center + Vec2::new(1.8, 1.8)], s);
-            p.line_segment([center + Vec2::new(1.8, 1.8), center + Vec2::new(3.8, 0.2)], s);
+            p.line_segment(
+                [
+                    center + Vec2::new(-3.8, 3.0),
+                    center + Vec2::new(-0.5, -0.2),
+                ],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(-0.5, -0.2), center + Vec2::new(1.8, 1.8)],
+                s,
+            );
+            p.line_segment(
+                [center + Vec2::new(1.8, 1.8), center + Vec2::new(3.8, 0.2)],
+                s,
+            );
         }
         "exe" | "dll" | "so" | "bin" | "msi" => {
             // Binary/executable steel-blue chip icon
@@ -1243,11 +1886,21 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
             let s = Stroke::new(1.15_f32, col);
             let core = Rect::from_center_size(center, Vec2::splat(6.6));
             p.rect_stroke(core, Rounding::same(1.1), s);
-            p.rect_filled(Rect::from_center_size(center, Vec2::splat(2.8)), Rounding::same(0.5), col);
+            p.rect_filled(
+                Rect::from_center_size(center, Vec2::splat(2.8)),
+                Rounding::same(0.5),
+                col,
+            );
             for d in [-1.8_f32, 1.8] {
-                p.line_segment([center + Vec2::new(d, -3.3), center + Vec2::new(d, -5.0)], s);
+                p.line_segment(
+                    [center + Vec2::new(d, -3.3), center + Vec2::new(d, -5.0)],
+                    s,
+                );
                 p.line_segment([center + Vec2::new(d, 3.3), center + Vec2::new(d, 5.0)], s);
-                p.line_segment([center + Vec2::new(-3.3, d), center + Vec2::new(-5.0, d)], s);
+                p.line_segment(
+                    [center + Vec2::new(-3.3, d), center + Vec2::new(-5.0, d)],
+                    s,
+                );
                 p.line_segment([center + Vec2::new(3.3, d), center + Vec2::new(5.0, d)], s);
             }
         }

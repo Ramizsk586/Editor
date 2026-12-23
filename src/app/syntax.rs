@@ -95,37 +95,160 @@ fn syntax_colors() -> SyntaxColors {
 }
 
 pub const PYTHON_KEYWORDS: &[&str] = &[
-    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
-    "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if",
-    "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try",
-    "while", "with", "yield", "match", "case",
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield", "match", "case",
 ];
 
 pub const PYTHON_BUILTINS: &[&str] = &[
-    "abs", "all", "any", "ascii", "bin", "bool", "breakpoint", "bytearray", "bytes", "callable",
-    "chr", "classmethod", "compile", "complex", "delattr", "dict", "dir", "divmod", "enumerate",
-    "eval", "exec", "filter", "float", "format", "frozenset", "getattr", "globals", "hasattr",
-    "hash", "help", "hex", "id", "input", "int", "isinstance", "issubclass", "iter", "len", "list",
-    "locals", "map", "max", "memoryview", "min", "next", "object", "oct", "open", "ord", "pow",
-    "print", "property", "range", "repr", "reversed", "round", "set", "setattr", "slice",
-    "sorted", "staticmethod", "str", "sum", "super", "tuple", "type", "vars", "zip",
-    "__import__", "Exception", "ValueError", "TypeError", "KeyError", "IndexError",
-    "RuntimeError", "AttributeError", "ImportError", "ZeroDivisionError", "FileNotFoundError",
+    "abs",
+    "all",
+    "any",
+    "ascii",
+    "bin",
+    "bool",
+    "breakpoint",
+    "bytearray",
+    "bytes",
+    "callable",
+    "chr",
+    "classmethod",
+    "compile",
+    "complex",
+    "delattr",
+    "dict",
+    "dir",
+    "divmod",
+    "enumerate",
+    "eval",
+    "exec",
+    "filter",
+    "float",
+    "format",
+    "frozenset",
+    "getattr",
+    "globals",
+    "hasattr",
+    "hash",
+    "help",
+    "hex",
+    "id",
+    "input",
+    "int",
+    "isinstance",
+    "issubclass",
+    "iter",
+    "len",
+    "list",
+    "locals",
+    "map",
+    "max",
+    "memoryview",
+    "min",
+    "next",
+    "object",
+    "oct",
+    "open",
+    "ord",
+    "pow",
+    "print",
+    "property",
+    "range",
+    "repr",
+    "reversed",
+    "round",
+    "set",
+    "setattr",
+    "slice",
+    "sorted",
+    "staticmethod",
+    "str",
+    "sum",
+    "super",
+    "tuple",
+    "type",
+    "vars",
+    "zip",
+    "__import__",
+    "Exception",
+    "ValueError",
+    "TypeError",
+    "KeyError",
+    "IndexError",
+    "RuntimeError",
+    "AttributeError",
+    "ImportError",
+    "ZeroDivisionError",
+    "FileNotFoundError",
 ];
 
 pub const PYTHON_METHODS: &[&str] = &[
-    "append", "clear", "copy", "count", "extend", "index", "insert", "pop", "remove", "reverse",
-    "sort", "split", "rsplit", "splitlines", "join", "strip", "lstrip", "rstrip", "replace",
-    "lower", "upper", "title", "capitalize", "startswith", "endswith", "find", "rfind", "format",
-    "encode", "decode", "isdigit", "isalpha", "isalnum", "isspace", "keys", "values", "items",
-    "get", "update", "setdefault", "add", "discard", "union", "intersection", "difference",
-    "read", "readline", "readlines", "write", "writelines", "close", "__init__", "__str__",
-    "__repr__", "__len__", "__add__", "__iter__", "__next__", "__enter__", "__exit__",
+    "append",
+    "clear",
+    "copy",
+    "count",
+    "extend",
+    "index",
+    "insert",
+    "pop",
+    "remove",
+    "reverse",
+    "sort",
+    "split",
+    "rsplit",
+    "splitlines",
+    "join",
+    "strip",
+    "lstrip",
+    "rstrip",
+    "replace",
+    "lower",
+    "upper",
+    "title",
+    "capitalize",
+    "startswith",
+    "endswith",
+    "find",
+    "rfind",
+    "format",
+    "encode",
+    "decode",
+    "isdigit",
+    "isalpha",
+    "isalnum",
+    "isspace",
+    "keys",
+    "values",
+    "items",
+    "get",
+    "update",
+    "setdefault",
+    "add",
+    "discard",
+    "union",
+    "intersection",
+    "difference",
+    "read",
+    "readline",
+    "readlines",
+    "write",
+    "writelines",
+    "close",
+    "__init__",
+    "__str__",
+    "__repr__",
+    "__len__",
+    "__add__",
+    "__iter__",
+    "__next__",
+    "__enter__",
+    "__exit__",
 ];
 
 const RUST_CONTROL_KW: &[&str] = &[
-    "if", "else", "match", "for", "while", "loop", "break", "continue", "return", "async",
-    "await", "in", "as", "use", "where", "move", "ref", "mut", "unsafe", "dyn", "extern",
+    "if", "else", "match", "for", "while", "loop", "break", "continue", "return", "async", "await",
+    "in", "as", "use", "where", "move", "ref", "mut", "unsafe", "dyn", "extern",
 ];
 
 const RUST_DECL_KW: &[&str] = &[
@@ -134,28 +257,89 @@ const RUST_DECL_KW: &[&str] = &[
 ];
 
 const RUST_TYPES: &[&str] = &[
-    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
-    "f32", "f64", "bool", "char", "str", "String", "Vec", "Option", "Result", "Box", "Rc",
-    "Arc", "HashMap", "HashSet", "BTreeMap", "BTreeSet", "Path", "PathBuf", "Some", "None",
-    "Ok", "Err",
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32",
+    "f64", "bool", "char", "str", "String", "Vec", "Option", "Result", "Box", "Rc", "Arc",
+    "HashMap", "HashSet", "BTreeMap", "BTreeSet", "Path", "PathBuf", "Some", "None", "Ok", "Err",
 ];
 
 const JS_CONTROL_KW: &[&str] = &[
-    "if", "else", "switch", "case", "default", "for", "while", "do", "break", "continue",
-    "return", "try", "catch", "finally", "throw", "import", "export", "from", "as", "async",
-    "await", "yield", "of", "in", "new", "typeof", "instanceof", "void", "delete",
+    "if",
+    "else",
+    "switch",
+    "case",
+    "default",
+    "for",
+    "while",
+    "do",
+    "break",
+    "continue",
+    "return",
+    "try",
+    "catch",
+    "finally",
+    "throw",
+    "import",
+    "export",
+    "from",
+    "as",
+    "async",
+    "await",
+    "yield",
+    "of",
+    "in",
+    "new",
+    "typeof",
+    "instanceof",
+    "void",
+    "delete",
 ];
 
 const JS_DECL_KW: &[&str] = &[
-    "function", "class", "const", "let", "var", "extends", "implements", "interface", "type",
-    "enum", "this", "super", "true", "false", "null", "undefined", "static", "readonly",
-    "public", "private", "protected",
+    "function",
+    "class",
+    "const",
+    "let",
+    "var",
+    "extends",
+    "implements",
+    "interface",
+    "type",
+    "enum",
+    "this",
+    "super",
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "static",
+    "readonly",
+    "public",
+    "private",
+    "protected",
 ];
 
 const JS_BUILTINS: &[&str] = &[
-    "console", "window", "document", "Math", "JSON", "Object", "Array", "String", "Number",
-    "Boolean", "Promise", "Map", "Set", "Date", "RegExp", "Error", "fetch", "parseInt",
-    "parseFloat", "setTimeout", "setInterval",
+    "console",
+    "window",
+    "document",
+    "Math",
+    "JSON",
+    "Object",
+    "Array",
+    "String",
+    "Number",
+    "Boolean",
+    "Promise",
+    "Map",
+    "Set",
+    "Date",
+    "RegExp",
+    "Error",
+    "fetch",
+    "parseInt",
+    "parseFloat",
+    "setTimeout",
+    "setInterval",
 ];
 
 fn is_control_kw(word: &str) -> bool {
@@ -348,10 +532,7 @@ pub fn smart_import_for(ident: &str) -> Option<&'static str> {
 /// Inserts a Python import statement cleanly at the top of `text` (below shebang,
 /// encoding comment, module docstring, and existing `__future__` imports).
 pub fn insert_python_import(text: &str, import_stmt: &str) -> String {
-    if text
-        .lines()
-        .any(|l| l.trim() == import_stmt.trim())
-    {
+    if text.lines().any(|l| l.trim() == import_stmt.trim()) {
         return text.to_string();
     }
     let lines: Vec<&str> = text.split('\n').collect();
@@ -491,12 +672,7 @@ pub fn extract_symbols_lang(text: &str, lang: Language) -> Vec<SymbolInfo> {
                         });
                     }
                 } else if let Some(rest) = s.strip_prefix("impl ") {
-                    let label = rest
-                        .split('{')
-                        .next()
-                        .unwrap_or(rest)
-                        .trim()
-                        .to_string();
+                    let label = rest.split('{').next().unwrap_or(rest).trim().to_string();
                     if !label.is_empty() {
                         out.push(SymbolInfo {
                             name: format!("impl {label}"),
@@ -536,9 +712,7 @@ pub fn extract_symbols_lang(text: &str, lang: Language) -> Vec<SymbolInfo> {
             }
             Language::Markdown => {
                 let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-                if (1..=6).contains(&hashes)
-                    && trimmed.as_bytes().get(hashes) == Some(&b' ')
-                {
+                if (1..=6).contains(&hashes) && trimmed.as_bytes().get(hashes) == Some(&b' ') {
                     let name = trimmed[hashes + 1..].trim().to_string();
                     if !name.is_empty() {
                         out.push(SymbolInfo {
@@ -723,7 +897,13 @@ pub fn collect_identifiers(text: &str, prefix: &str, exclude_exact: bool) -> Vec
 }
 
 pub fn highlight_code(text: &str, font_size: f32, wrap_width: f32) -> LayoutJob {
-    highlight_code_sized(text, font_size, font_size * 1.48, wrap_width, Language::Python)
+    highlight_code_sized(
+        text,
+        font_size,
+        font_size * 1.48,
+        wrap_width,
+        Language::Python,
+    )
 }
 
 pub fn highlight_code_for(path: &Path, text: &str, font_size: f32, wrap_width: f32) -> LayoutJob {
@@ -742,7 +922,13 @@ pub fn highlight_code_minimap_for(
     font_size: f32,
     line_height: f32,
 ) -> LayoutJob {
-    highlight_code_sized(text, font_size, line_height, f32::INFINITY, detect_language(path))
+    highlight_code_sized(
+        text,
+        font_size,
+        line_height,
+        f32::INFINITY,
+        detect_language(path),
+    )
 }
 
 fn highlight_code_sized(
@@ -1252,7 +1438,12 @@ fn highlight_json(
         if b.is_ascii_digit() || (b == b'-' && i + 1 < len && bytes[i + 1].is_ascii_digit()) {
             let s = i;
             i += 1;
-            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'-' || bytes[i] == b'+') {
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric()
+                    || bytes[i] == b'.'
+                    || bytes[i] == b'-'
+                    || bytes[i] == b'+')
+            {
                 i += 1;
             }
             job.append(&text[s..i], 0.0, fmt_num.clone());
@@ -1356,7 +1547,9 @@ fn highlight_toml(
                 }
                 if b.is_ascii_digit() {
                     let s = j;
-                    while j < rb.len() && (rb[j].is_ascii_alphanumeric() || rb[j] == b'.' || rb[j] == b'_') {
+                    while j < rb.len()
+                        && (rb[j].is_ascii_alphanumeric() || rb[j] == b'.' || rb[j] == b'_')
+                    {
                         j += 1;
                     }
                     job.append(&rest[s..j], 0.0, fmt_num.clone());
@@ -1432,7 +1625,12 @@ fn highlight_markup(
             if i < len && bytes[i] == b'/' {
                 i += 1;
             }
-            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b':' || bytes[i] == b'!') {
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric()
+                    || bytes[i] == b'-'
+                    || bytes[i] == b':'
+                    || bytes[i] == b'!')
+            {
                 i += 1;
             }
             job.append(&text[s..i], 0.0, fmt_tag.clone());
@@ -1458,7 +1656,9 @@ fn highlight_markup(
         }
         if in_tag && (b.is_ascii_alphabetic() || b == b'-') {
             let s = i;
-            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b':') {
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b':')
+            {
                 i += 1;
             }
             job.append(&text[s..i], 0.0, fmt_attr.clone());

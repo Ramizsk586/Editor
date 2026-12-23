@@ -349,19 +349,18 @@ impl LocalAiManager {
         thread::spawn(move || {
             let lms_exe = detect_lms_exe();
             let ollama_exe = detect_ollama_exe();
-            let (llama_exe, llama_variant) = if !manual_llama.is_empty()
-                && Path::new(&manual_llama).is_file()
-            {
-                (
-                    Some(manual_llama.clone()),
-                    infer_llama_variant(&manual_llama),
-                )
-            } else {
-                match detect_llama_server_vulkan_first() {
-                    Some((p, v)) => (Some(p), v),
-                    None => (None, String::new()),
-                }
-            };
+            let (llama_exe, llama_variant) =
+                if !manual_llama.is_empty() && Path::new(&manual_llama).is_file() {
+                    (
+                        Some(manual_llama.clone()),
+                        infer_llama_variant(&manual_llama),
+                    )
+                } else {
+                    match detect_llama_server_vulkan_first() {
+                        Some((p, v)) => (Some(p), v),
+                        None => (None, String::new()),
+                    }
+                };
 
             let lms_server_on = if let Some(ref lms) = lms_exe {
                 silent_command(lms)
@@ -390,10 +389,7 @@ impl LocalAiManager {
 
             let models = match backend {
                 LocalBackend::LmStudio => {
-                    let mut list = lms_exe
-                        .as_deref()
-                        .map(list_lms_models)
-                        .unwrap_or_default();
+                    let mut list = lms_exe.as_deref().map(list_lms_models).unwrap_or_default();
                     if list.is_empty() && models_dir.is_dir() {
                         scan_gguf_recursive(&models_dir, &models_dir, 0, &mut list);
                     }
@@ -449,7 +445,10 @@ impl LocalAiManager {
 
     fn load_via_lmstudio(&mut self, model: LocalModelFile) -> Result<String, String> {
         let Some(lms) = self.detected.lms_exe.clone().or_else(detect_lms_exe) else {
-            return Err("LM Studio CLI (lms.exe) not found. Install LM Studio or switch to llama.cpp.".to_string());
+            return Err(
+                "LM Studio CLI (lms.exe) not found. Install LM Studio or switch to llama.cpp."
+                    .to_string(),
+            );
         };
         let port = self.config.port;
         let serve_lan = self.config.serve_lan;
@@ -476,7 +475,12 @@ impl LocalAiManager {
         self.action_rx = Some(rx);
 
         thread::spawn(move || {
-            let mut start_args = vec!["server".to_string(), "start".to_string(), "-p".to_string(), port.to_string()];
+            let mut start_args = vec![
+                "server".to_string(),
+                "start".to_string(),
+                "-p".to_string(),
+                port.to_string(),
+            ];
             if serve_lan {
                 start_args.push("--bind".to_string());
                 start_args.push("0.0.0.0".to_string());
@@ -561,7 +565,10 @@ impl LocalAiManager {
 
     fn load_via_ollama(&mut self, model: LocalModelFile) -> Result<String, String> {
         let Some(ollama) = self.detected.ollama_exe.clone().or_else(detect_ollama_exe) else {
-            return Err("Ollama not found on this device. Install Ollama or switch to LM Studio.".to_string());
+            return Err(
+                "Ollama not found on this device. Install Ollama or switch to LM Studio."
+                    .to_string(),
+            );
         };
         let port = self.config.ollama_port;
         if !port_open(port) {
@@ -610,24 +617,22 @@ impl LocalAiManager {
             "127.0.0.1"
         };
         let mut cmd = silent_command(&exe);
-        cmd.arg("-m")
-            .arg(&model.path)
-            .args([
-                "--host",
-                host,
-                "--port",
-                &self.config.port.to_string(),
-                "-c",
-                &self.config.ctx_size.to_string(),
-                "-ngl",
-                &self.config.gpu_layers.to_string(),
-                "-t",
-                &self.config.cpu_threads.to_string(),
-                "-b",
-                &self.config.batch_size.to_string(),
-                "-ub",
-                &self.config.ubatch_size.to_string(),
-            ]);
+        cmd.arg("-m").arg(&model.path).args([
+            "--host",
+            host,
+            "--port",
+            &self.config.port.to_string(),
+            "-c",
+            &self.config.ctx_size.to_string(),
+            "-ngl",
+            &self.config.gpu_layers.to_string(),
+            "-t",
+            &self.config.cpu_threads.to_string(),
+            "-b",
+            &self.config.batch_size.to_string(),
+            "-ub",
+            &self.config.ubatch_size.to_string(),
+        ]);
 
         if self.config.flash_attn {
             cmd.args(["-fa", "on"]);
@@ -752,7 +757,8 @@ impl LocalAiManager {
                             ))));
                         }
                         Err(e) => {
-                            let _ = tx.send(ActionEvent::Done(Err(format!("Installer error: {e}"))));
+                            let _ =
+                                tx.send(ActionEvent::Done(Err(format!("Installer error: {e}"))));
                         }
                     }
                 }
@@ -770,7 +776,9 @@ impl LocalAiManager {
             LocalBackend::LmStudio => {
                 let lms_opt = self.detected.lms_exe.clone().or_else(detect_lms_exe);
                 let key_opt = self.loaded_model.as_ref().map(|m| m.model_key.clone());
-                self.push_log("[LM Studio] Unloading model and ending LM Studio task...".to_string());
+                self.push_log(
+                    "[LM Studio] Unloading model and ending LM Studio task...".to_string(),
+                );
                 if let Some(mut ch) = self.child.take() {
                     let _ = ch.kill();
                     let _ = ch.wait();
@@ -1075,7 +1083,10 @@ pub fn detect_llama_server_vulkan_first() -> Option<(String, String)> {
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         let candidates = [
-            local.join("Editor").join("llama.cpp").join("llama-server.exe"),
+            local
+                .join("Editor")
+                .join("llama.cpp")
+                .join("llama-server.exe"),
             local
                 .join("Microsoft")
                 .join("WinGet")
@@ -1169,10 +1180,7 @@ fn list_lms_models(lms_exe: &str) -> Vec<LocalModelFile> {
             .and_then(|v| v.as_str())
             .unwrap_or("GGUF")
             .to_string();
-        let size_bytes = obj
-            .get("sizeBytes")
-            .and_then(|v| v.as_num())
-            .unwrap_or(0.0) as u64;
+        let size_bytes = obj.get("sizeBytes").and_then(|v| v.as_num()).unwrap_or(0.0) as u64;
         let max_ctx = obj
             .get("maxContextLength")
             .and_then(|v| v.as_num())
@@ -1358,7 +1366,14 @@ fn extract_quant_hint(fname: &str) -> String {
     let stem = fname.trim_end_matches(".gguf").trim_end_matches(".GGUF");
     for tok in stem.split(|c: char| matches!(c, '-' | '_')) {
         let up = tok.to_ascii_uppercase();
-        if up.starts_with('Q') && up.len() >= 3 && up.chars().nth(1).map(|c| c.is_ascii_digit()).unwrap_or(false) {
+        if up.starts_with('Q')
+            && up.len() >= 3
+            && up
+                .chars()
+                .nth(1)
+                .map(|c| c.is_ascii_digit())
+                .unwrap_or(false)
+        {
             return up;
         }
     }

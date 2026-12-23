@@ -12,4 +12,5 @@ pub mod settings;
 pub mod syntax;
 pub mod terminal;
 pub mod theme;
+pub mod web_preview;
 pub mod window;

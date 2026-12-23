@@ -201,7 +201,11 @@ impl NotebookKernel {
                                 .and_then(|x| x.as_str())
                                 .unwrap_or("")
                                 .to_string();
-                            KernelMsg::Stream { cell_id, name, text }
+                            KernelMsg::Stream {
+                                cell_id,
+                                name,
+                                text,
+                            }
                         }
                         "input_request" => {
                             let prompt = v
@@ -216,18 +220,17 @@ impl NotebookKernel {
                                 .get("result")
                                 .and_then(|x| x.as_str())
                                 .map(|s| s.to_string());
-                            let error =
-                                v.get("error").and_then(|e| e.as_array()).and_then(|arr| {
-                                    if arr.len() >= 3 {
-                                        Some((
-                                            arr[0].as_str().unwrap_or("Error").to_string(),
-                                            arr[1].as_str().unwrap_or("").to_string(),
-                                            arr[2].as_str().unwrap_or("").to_string(),
-                                        ))
-                                    } else {
-                                        None
-                                    }
-                                });
+                            let error = v.get("error").and_then(|e| e.as_array()).and_then(|arr| {
+                                if arr.len() >= 3 {
+                                    Some((
+                                        arr[0].as_str().unwrap_or("Error").to_string(),
+                                        arr[1].as_str().unwrap_or("").to_string(),
+                                        arr[2].as_str().unwrap_or("").to_string(),
+                                    ))
+                                } else {
+                                    None
+                                }
+                            });
                             KernelMsg::Done {
                                 cell_id,
                                 result,
@@ -850,12 +853,17 @@ pub fn draw_notebook_view(
                                         .size(11.5)
                                         .color(if cell.running { accent } else { text_mut }),
                                 );
-                                if nb_icon_btn(ui, "run", "Run Cell", theme::ACCENT_GREEN).clicked() {
+                                if nb_icon_btn(ui, "run", "Run Cell", theme::ACCENT_GREEN).clicked()
+                                {
                                     run_idx = Some(idx);
                                 }
                             } else {
                                 let icon_kind = if cell.editing_md { "preview" } else { "edit" };
-                                let tip = if cell.editing_md { "Preview Markdown" } else { "Edit Markdown" };
+                                let tip = if cell.editing_md {
+                                    "Preview Markdown"
+                                } else {
+                                    "Edit Markdown"
+                                };
                                 if nb_icon_btn(ui, icon_kind, tip, text_pri).clicked() {
                                     cell.editing_md = !cell.editing_md;
                                 }
@@ -864,7 +872,8 @@ pub fn draw_notebook_view(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
-                                    if nb_icon_btn(ui, "delete", "Delete Cell", text_mut).clicked() {
+                                    if nb_icon_btn(ui, "delete", "Delete Cell", text_mut).clicked()
+                                    {
                                         del_idx = Some(idx);
                                     }
                                 },
@@ -881,11 +890,8 @@ pub fn draw_notebook_view(
                                 let code_font = FontId::new(font_size, FontFamily::Monospace);
                                 let mut layouter =
                                     |ui: &egui::Ui, string: &str, wrap_width: f32| {
-                                        let job = syntax::highlight_code(
-                                            string,
-                                            font_size,
-                                            wrap_width,
-                                        );
+                                        let job =
+                                            syntax::highlight_code(string, font_size, wrap_width);
                                         ui.fonts(|f| f.layout_job(job))
                                     };
                                 let rows = cell.source.lines().count().clamp(2, 24);
@@ -981,8 +987,12 @@ pub fn draw_notebook_view(
                                                     let te =
                                                         TextEdit::singleline(&mut nb.input_buf)
                                                             .id(input_id)
-                                                            .hint_text("Type input and press Enter...")
-                                                            .desired_width(ui.available_width() - 4.0)
+                                                            .hint_text(
+                                                                "Type input and press Enter...",
+                                                            )
+                                                            .desired_width(
+                                                                ui.available_width() - 4.0,
+                                                            )
                                                             .frame(false)
                                                             .font(FontId::new(
                                                                 font_size - 0.5,
@@ -990,7 +1000,9 @@ pub fn draw_notebook_view(
                                                             ));
                                                     let inp_resp = ui.add(te);
                                                     if !inp_resp.has_focus()
-                                                        && !ui.ctx().memory(|m| m.focused().is_some())
+                                                        && !ui
+                                                            .ctx()
+                                                            .memory(|m| m.focused().is_some())
                                                     {
                                                         inp_resp.request_focus();
                                                     }
@@ -1092,7 +1104,10 @@ fn nb_icon_btn(ui: &mut egui::Ui, kind: &str, tooltip: &str, color: Color32) -> 
         "add_code" => {
             // + and < >
             p.line_segment([c + Vec2::new(-7.0, 0.0), c + Vec2::new(-3.0, 0.0)], stroke);
-            p.line_segment([c + Vec2::new(-5.0, -2.0), c + Vec2::new(-5.0, 2.0)], stroke);
+            p.line_segment(
+                [c + Vec2::new(-5.0, -2.0), c + Vec2::new(-5.0, 2.0)],
+                stroke,
+            );
             p.line_segment([c + Vec2::new(1.5, -3.5), c + Vec2::new(-1.0, 0.0)], stroke);
             p.line_segment([c + Vec2::new(-1.0, 0.0), c + Vec2::new(1.5, 3.5)], stroke);
             p.line_segment([c + Vec2::new(4.0, -3.5), c + Vec2::new(6.5, 0.0)], stroke);
@@ -1101,7 +1116,10 @@ fn nb_icon_btn(ui: &mut egui::Ui, kind: &str, tooltip: &str, color: Color32) -> 
         "add_md" => {
             // + and document lines
             p.line_segment([c + Vec2::new(-7.0, 0.0), c + Vec2::new(-3.0, 0.0)], stroke);
-            p.line_segment([c + Vec2::new(-5.0, -2.0), c + Vec2::new(-5.0, 2.0)], stroke);
+            p.line_segment(
+                [c + Vec2::new(-5.0, -2.0), c + Vec2::new(-5.0, 2.0)],
+                stroke,
+            );
             p.rect_stroke(
                 egui::Rect::from_center_size(c + Vec2::new(2.8, 0.0), Vec2::new(7.5, 9.5)),
                 Rounding::same(1.5),
@@ -1140,20 +1158,32 @@ fn nb_icon_btn(ui: &mut egui::Ui, kind: &str, tooltip: &str, color: Color32) -> 
                 arc.push(c + Vec2::new(a.cos() * r, a.sin() * r));
             }
             p.add(egui::Shape::line(arc, stroke));
-            let tip = c + Vec2::new(r * (0.12_f32 * std::f32::consts::TAU).cos(), r * (0.12_f32 * std::f32::consts::TAU).sin());
+            let tip = c + Vec2::new(
+                r * (0.12_f32 * std::f32::consts::TAU).cos(),
+                r * (0.12_f32 * std::f32::consts::TAU).sin(),
+            );
             p.line_segment([tip, tip + Vec2::new(-3.2, -0.5)], stroke);
             p.line_segment([tip, tip + Vec2::new(-0.3, -3.2)], stroke);
         }
         "clear" => {
             // Trash / clear icon
-            p.line_segment([c + Vec2::new(-5.0, -3.5), c + Vec2::new(5.0, -3.5)], stroke);
-            p.line_segment([c + Vec2::new(-2.0, -5.5), c + Vec2::new(2.0, -5.5)], stroke);
+            p.line_segment(
+                [c + Vec2::new(-5.0, -3.5), c + Vec2::new(5.0, -3.5)],
+                stroke,
+            );
+            p.line_segment(
+                [c + Vec2::new(-2.0, -5.5), c + Vec2::new(2.0, -5.5)],
+                stroke,
+            );
             p.rect_stroke(
                 egui::Rect::from_center_size(c + Vec2::new(0.0, 1.5), Vec2::new(7.5, 8.0)),
                 Rounding::same(1.0),
                 stroke,
             );
-            p.line_segment([c + Vec2::new(-1.5, -0.5), c + Vec2::new(-1.5, 3.5)], stroke);
+            p.line_segment(
+                [c + Vec2::new(-1.5, -0.5), c + Vec2::new(-1.5, 3.5)],
+                stroke,
+            );
             p.line_segment([c + Vec2::new(1.5, -0.5), c + Vec2::new(1.5, 3.5)], stroke);
         }
         "delete" => {

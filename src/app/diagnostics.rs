@@ -57,7 +57,13 @@ impl DiagnosticsState {
         self.items.iter().filter(move |d| &d.path == path)
     }
 
-    pub fn check_python(&mut self, ctx: &egui::Context, path: PathBuf, content: String, py_exe: String) {
+    pub fn check_python(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        content: String,
+        py_exe: String,
+    ) {
         self.in_flight_seq += 1;
         let seq = self.in_flight_seq;
 
@@ -375,7 +381,10 @@ pub fn missing_import_warnings(path: &PathBuf, text: &str) -> Vec<Diagnostic> {
                 }
                 let word = &line[start..i];
                 let after_dot = prev_non_space == b'.';
-                let next_byte = bytes[i..].iter().copied().find(|&c| c != b' ' && c != b'\t');
+                let next_byte = bytes[i..]
+                    .iter()
+                    .copied()
+                    .find(|&c| c != b' ' && c != b'\t');
                 let looks_used = matches!(next_byte, Some(b'.' | b'('));
                 let is_assign_target = matches!(next_byte, Some(b'='));
                 if !after_dot && looks_used && !is_assign_target && !imported.contains(word) {

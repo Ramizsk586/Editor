@@ -122,7 +122,16 @@ const UV_CMDS: &[&str] = &[
 ];
 
 const GIT_CMDS: &[&str] = &[
-    "status", "add .", "commit -m", "push", "pull", "log", "branch", "checkout", "diff", "clone",
+    "status",
+    "add .",
+    "commit -m",
+    "push",
+    "pull",
+    "log",
+    "branch",
+    "checkout",
+    "diff",
+    "clone",
     "--version",
 ];
 
@@ -348,7 +357,8 @@ impl TerminalState {
                     }
                 } else if prev_low == "-r" {
                     for (name, is_dir) in &self.cached_entries {
-                        if !is_dir && (cur_low.is_empty() || name.to_lowercase().starts_with(&cur_low))
+                        if !is_dir
+                            && (cur_low.is_empty() || name.to_lowercase().starts_with(&cur_low))
                         {
                             out.push(TermSuggestion {
                                 insert: name.clone(),
@@ -452,7 +462,8 @@ impl TerminalState {
                         }
                         if let Some(c) = code {
                             if c != 0 {
-                                self.output.push_str(&format!("[Process exited with code {c}]\n"));
+                                self.output
+                                    .push_str(&format!("[Process exited with code {c}]\n"));
                             }
                         }
                         finished = true;
@@ -483,9 +494,8 @@ impl TerminalState {
                     if !self.output.is_empty() && !self.output.ends_with('\n') {
                         self.output.push('\n');
                     }
-                    self.output.push_str(&format!(
-                        "[Activated Python environment: {name} ({ver})]\n"
-                    ));
+                    self.output
+                        .push_str(&format!("[Activated Python environment: {name} ({ver})]\n"));
                 }
                 Ok(Err(msg)) => {
                     self.activating = false;
@@ -539,7 +549,14 @@ impl TerminalState {
             let res = match cmd.output() {
                 Ok(out) if out.status.success() => {
                     let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    Ok((path_owned, if ver.is_empty() { "Python".to_string() } else { ver }))
+                    Ok((
+                        path_owned,
+                        if ver.is_empty() {
+                            "Python".to_string()
+                        } else {
+                            ver
+                        },
+                    ))
                 }
                 Ok(out) => {
                     let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -677,22 +694,20 @@ impl TerminalState {
 
                 // Watcher thread notifies when process exits
                 let ctx_w = ctx.clone();
-                thread::spawn(move || {
-                    loop {
-                        thread::sleep(std::time::Duration::from_millis(60));
-                        let status = if let Ok(mut ch) = child_arc.lock() {
-                            match ch.try_wait() {
-                                Ok(Some(st)) => Some(st.code()),
-                                Ok(None) => continue,
-                                Err(_) => Some(None),
-                            }
-                        } else {
-                            Some(None)
-                        };
-                        let _ = tx.send(TermEvent::Exited(status.flatten()));
-                        ctx_w.request_repaint();
-                        break;
-                    }
+                thread::spawn(move || loop {
+                    thread::sleep(std::time::Duration::from_millis(60));
+                    let status = if let Ok(mut ch) = child_arc.lock() {
+                        match ch.try_wait() {
+                            Ok(Some(st)) => Some(st.code()),
+                            Ok(None) => continue,
+                            Err(_) => Some(None),
+                        }
+                    } else {
+                        Some(None)
+                    };
+                    let _ = tx.send(TermEvent::Exited(status.flatten()));
+                    ctx_w.request_repaint();
+                    break;
                 });
             }
             Err(e) => {
@@ -743,7 +758,8 @@ impl TerminalState {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "script.py".to_string());
-        self.output.push_str(&format!("[Debugging {fname} (pdb)]\n"));
+        self.output
+            .push_str(&format!("[Debugging {fname} (pdb)]\n"));
         if breakpoints.is_empty() {
             self.output.push_str("[Paused at line 1 — use Continue / Step / Into / Vars above, or click gutter to add breakpoints.]\n");
         }
@@ -853,13 +869,7 @@ impl TerminalState {
                 ext.args(["/C", "start", "", "cmd", "/K", &cmd_text]);
             } else {
                 ext.args([
-                    "/C",
-                    "start",
-                    "",
-                    shell_exe,
-                    "-NoExit",
-                    "-Command",
-                    &cmd_text,
+                    "/C", "start", "", shell_exe, "-NoExit", "-Command", &cmd_text,
                 ]);
             }
             match ext.spawn() {

@@ -40,12 +40,18 @@ impl DiffView {
         let old_lines: Vec<&str> = if old_content.is_empty() {
             Vec::new()
         } else {
-            old_content.split('\n').map(|s| s.trim_end_matches('\r')).collect()
+            old_content
+                .split('\n')
+                .map(|s| s.trim_end_matches('\r'))
+                .collect()
         };
         let new_lines: Vec<&str> = if new_content.is_empty() {
             Vec::new()
         } else {
-            new_content.split('\n').map(|s| s.trim_end_matches('\r')).collect()
+            new_content
+                .split('\n')
+                .map(|s| s.trim_end_matches('\r'))
+                .collect()
         };
 
         let rows = build_side_by_side(&old_lines, &new_lines);
@@ -286,10 +292,8 @@ impl DiffView {
                         let gutter_w = 42.0;
 
                         for row in &self.rows {
-                            let (rr, _) = ui.allocate_exact_size(
-                                Vec2::new(total_w, line_h),
-                                Sense::hover(),
-                            );
+                            let (rr, _) =
+                                ui.allocate_exact_size(Vec2::new(total_w, line_h), Sense::hover());
                             let left_r =
                                 Rect::from_min_size(rr.left_top(), Vec2::new(side_w, line_h));
                             let mid_r = Rect::from_min_size(
@@ -305,14 +309,18 @@ impl DiffView {
                             match row.kind {
                                 DiffRowKind::Same => {}
                                 DiffRowKind::Removed => {
-                                    ui.painter().rect_filled(left_r, Rounding::ZERO, bg_del_line);
+                                    ui.painter()
+                                        .rect_filled(left_r, Rounding::ZERO, bg_del_line);
                                 }
                                 DiffRowKind::Added => {
-                                    ui.painter().rect_filled(right_r, Rounding::ZERO, bg_add_line);
+                                    ui.painter()
+                                        .rect_filled(right_r, Rounding::ZERO, bg_add_line);
                                 }
                                 DiffRowKind::Modified => {
-                                    ui.painter().rect_filled(left_r, Rounding::ZERO, bg_del_line);
-                                    ui.painter().rect_filled(right_r, Rounding::ZERO, bg_add_line);
+                                    ui.painter()
+                                        .rect_filled(left_r, Rounding::ZERO, bg_del_line);
+                                    ui.painter()
+                                        .rect_filled(right_r, Rounding::ZERO, bg_add_line);
                                 }
                             }
 
@@ -379,7 +387,8 @@ impl DiffView {
                                     inline_diff_span(&row.old_text, &row.new_text)
                                 {
                                     if oe > s {
-                                        let hx = left_r.left() + gutter_w + 4.0 + s as f32 * glyph_w;
+                                        let hx =
+                                            left_r.left() + gutter_w + 4.0 + s as f32 * glyph_w;
                                         let hw = ((oe - s) as f32 * glyph_w).max(4.0);
                                         ui.painter().rect_filled(
                                             Rect::from_min_size(
@@ -391,7 +400,8 @@ impl DiffView {
                                         );
                                     }
                                     if ne > s {
-                                        let hx = right_r.left() + gutter_w + 4.0 + s as f32 * glyph_w;
+                                        let hx =
+                                            right_r.left() + gutter_w + 4.0 + s as f32 * glyph_w;
                                         let hw = ((ne - s) as f32 * glyph_w).max(4.0);
                                         ui.painter().rect_filled(
                                             Rect::from_min_size(
@@ -423,7 +433,10 @@ impl DiffView {
                                     );
                                 } else {
                                     ui.painter().with_clip_rect(l_clip).text(
-                                        Pos2::new(left_r.left() + gutter_w + 4.0, left_r.center().y),
+                                        Pos2::new(
+                                            left_r.left() + gutter_w + 4.0,
+                                            left_r.center().y,
+                                        ),
                                         Align2::LEFT_CENTER,
                                         &row.old_text,
                                         mono.clone(),
@@ -447,7 +460,10 @@ impl DiffView {
                                     );
                                 } else {
                                     ui.painter().with_clip_rect(r_clip).text(
-                                        Pos2::new(right_r.left() + gutter_w + 4.0, right_r.center().y),
+                                        Pos2::new(
+                                            right_r.left() + gutter_w + 4.0,
+                                            right_r.center().y,
+                                        ),
                                         Align2::LEFT_CENTER,
                                         &row.new_text,
                                         mono.clone(),

@@ -141,8 +141,7 @@ fn append_inline(
                     flush_plain(job, plain_start, i);
                     let label = &text[i + 1..i + 1 + rb];
                     let url = &text[url_start..url_start + rp];
-                    let mut fmt =
-                        normal_fmt(link_color, false, false, Color32::TRANSPARENT, false);
+                    let mut fmt = normal_fmt(link_color, false, false, Color32::TRANSPARENT, false);
                     fmt.underline = Stroke::new(1.0_f32, link_color);
                     job.append(label, 0.0, fmt);
                     links.push((label.to_string(), url.to_string()));
@@ -240,8 +239,7 @@ fn render_inline(
         let resp = resp.on_hover_text(tip);
         if resp.clicked() {
             if let Some((_, url)) = links.first() {
-                ui.ctx()
-                    .open_url(egui::OpenUrl::new_tab(url.clone()));
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
             }
         }
     }
@@ -357,9 +355,7 @@ pub fn draw_markdown_preview(ui: &mut egui::Ui, markdown: &str, base_font_size: 
 
                         // Headings (# .. ######)
                         let hash_n = t.bytes().take_while(|&b| b == b'#').count();
-                        if (1..=6).contains(&hash_n)
-                            && t.as_bytes().get(hash_n) == Some(&b' ')
-                        {
+                        if (1..=6).contains(&hash_n) && t.as_bytes().get(hash_n) == Some(&b' ') {
                             let content = t[hash_n + 1..].trim();
                             let h_size = match hash_n {
                                 1 => body_size + 10.5,
@@ -546,8 +542,9 @@ pub fn draw_markdown_preview(ui: &mut egui::Ui, markdown: &str, base_font_size: 
                             i += 1;
                             continue;
                         }
-                        if let Some(rest) =
-                            t.strip_prefix("- [ ] ").or_else(|| t.strip_prefix("* [ ] "))
+                        if let Some(rest) = t
+                            .strip_prefix("- [ ] ")
+                            .or_else(|| t.strip_prefix("* [ ] "))
                         {
                             ui.horizontal_top(|ui| {
                                 ui.add_space(10.0);
@@ -582,11 +579,7 @@ pub fn draw_markdown_preview(ui: &mut egui::Ui, markdown: &str, base_font_size: 
                             let indent = ((raw.len() - t.len()) as f32 * 5.0).min(48.0);
                             ui.horizontal_top(|ui| {
                                 ui.add_space(10.0 + indent);
-                                ui.label(
-                                    RichText::new("•")
-                                        .size(body_size)
-                                        .color(muted_col),
-                                );
+                                ui.label(RichText::new("•").size(body_size).color(muted_col));
                                 render_inline(
                                     ui,
                                     rest,
@@ -612,11 +605,7 @@ pub fn draw_markdown_preview(ui: &mut egui::Ui, markdown: &str, base_font_size: 
                             let indent = ((raw.len() - t.len()) as f32 * 5.0).min(48.0);
                             ui.horizontal_top(|ui| {
                                 ui.add_space(10.0 + indent);
-                                ui.label(
-                                    RichText::new(num_lbl)
-                                        .size(body_size)
-                                        .color(muted_col),
-                                );
+                                ui.label(RichText::new(num_lbl).size(body_size).color(muted_col));
                                 render_inline(
                                     ui,
                                     rest,
@@ -632,15 +621,7 @@ pub fn draw_markdown_preview(ui: &mut egui::Ui, markdown: &str, base_font_size: 
                         }
 
                         // Regular paragraph
-                        render_inline(
-                            ui,
-                            t,
-                            body_size,
-                            text_col,
-                            inline_code_bg,
-                            link_col,
-                            false,
-                        );
+                        render_inline(ui, t, body_size, text_col, inline_code_bg, link_col, false);
                         i += 1;
                     }
                     ui.add_space(80.0);
