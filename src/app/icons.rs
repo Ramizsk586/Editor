@@ -1035,8 +1035,13 @@ pub fn draw_autocomplete_kind_icon(ui: &egui::Ui, center: Pos2, kind: &str) {
             p.line_segment([center, center + Vec2::new(-4.5, -2.5)], s);
             p.line_segment([center, center + Vec2::new(4.5, -2.5)], s);
         }
-        "kw" => {
-            let s = Stroke::new(1.15_f32, Color32::from_rgb(197, 134, 192));
+        "kw" | "preproc" => {
+            let c = if kind == "preproc" {
+                Color32::from_rgb(220, 150, 235)
+            } else {
+                Color32::from_rgb(197, 134, 192)
+            };
+            let s = Stroke::new(1.15_f32, c);
             p.rect_stroke(
                 Rect::from_center_size(center, Vec2::new(9.5, 7.5)),
                 Rounding::same(1.5),
@@ -1044,6 +1049,35 @@ pub fn draw_autocomplete_kind_icon(ui: &egui::Ui, center: Pos2, kind: &str) {
             );
             p.line_segment(
                 [center + Vec2::new(-2.8, 0.0), center + Vec2::new(2.8, 0.0)],
+                s,
+            );
+        }
+        "type" | "reg" => {
+            let c = if kind == "reg" {
+                Color32::from_rgb(235, 190, 110)
+            } else {
+                Color32::from_rgb(78, 201, 176)
+            };
+            let s = Stroke::new(1.15_f32, c);
+            p.circle_stroke(center, 4.4, s);
+            p.circle_filled(center, 1.3, c);
+        }
+        "macro" | "cmd" => {
+            let c = Color32::from_rgb(220, 200, 120);
+            let s = Stroke::new(1.15_f32, c);
+            p.line_segment([center + Vec2::new(-4.0, 0.0), center + Vec2::new(4.0, 0.0)], s);
+            p.line_segment([center + Vec2::new(0.0, -4.0), center + Vec2::new(0.0, 4.0)], s);
+        }
+        "prop" | "tag" | "const" => {
+            let c = match kind {
+                "tag" => Color32::from_rgb(86, 156, 214),
+                "const" => Color32::from_rgb(206, 145, 120),
+                _ => Color32::from_rgb(156, 220, 254),
+            };
+            let s = Stroke::new(1.15_f32, c);
+            p.rect_stroke(
+                Rect::from_center_size(center, Vec2::new(8.5, 8.5)),
+                Rounding::same(1.5),
                 s,
             );
         }
@@ -1139,7 +1173,7 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
             let nb_blue = Color32::from_rgb(33, 150, 243);
             let nb_light_blue = Color32::from_rgb(200, 220, 255);
             let ruled_gray = Color32::from_rgb(180, 180, 180);
-            let paper_warm = Color32::from_rgb(255, 245, 220);
+            let _paper_warm = Color32::from_rgb(255, 245, 220);
 
             // Notebook cover spine (left side) - blue accent
             p.rect_filled(

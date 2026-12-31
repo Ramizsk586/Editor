@@ -60,7 +60,7 @@ impl AiConfig {
                         .get("endpoint")
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
-                        .to_string();
+                        .replace("https://opencode.ai/zen/v1", "https://opencode.ai/inference/openai/v1");
                     let api_key = m
                         .get("api_key")
                         .and_then(|v| v.as_str())

@@ -36,6 +36,7 @@ pub const KEYCAP_BORDER: Color32 = Color32::from_rgb(64, 64, 56);
 
 use std::sync::RwLock;
 
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub is_light: bool,

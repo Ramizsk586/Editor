@@ -189,6 +189,8 @@ impl Default for TerminalState {
 impl TerminalState {
     pub fn set_cwd(&mut self, dir: &Path) {
         if self.cwd != dir {
+            self.kill_running();
+            self.output.clear();
             self.cwd = dir.to_path_buf();
             self.cached_cwd = None;
         }
@@ -1000,6 +1002,12 @@ fn append_command_tokens(job: &mut LayoutJob, text: &str, font: &FontId) {
             &f_text
         };
         job.append(tok, 0.0, fmt.clone());
+    }
+}
+
+impl Drop for TerminalState {
+    fn drop(&mut self) {
+        self.kill_running();
     }
 }
 

@@ -161,17 +161,34 @@ impl AgentMessage {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct PendingFileProposal {
+    pub path: PathBuf,
+    /// `None` means delete file (only performed after user accepts).
+    pub proposed: Option<String>,
+    pub label: String,
+    pub snapshot_mtime: Option<std::time::SystemTime>,
+}
+
 pub enum AgentAction {
     OpenFile(PathBuf),
     ReloadFile(PathBuf),
-    ApplyCode(String),
+    ProposeEdit {
+        path: PathBuf,
+        proposed: Option<String>,
+        is_full_file: bool,
+        block_id: Option<u64>,
+        label: String,
+        snapshot_mtime: Option<std::time::SystemTime>,
+    },
+    JumpToReview(PathBuf),
     Notify(String),
 }
 
 struct RunningToolJob {
     msg_id: u64,
     call_id: u64,
-    rx: Receiver<(bool, String, Option<ToolUndoInfo>, Option<PathBuf>)>,
+    rx: Receiver<(bool, String, Option<ToolUndoInfo>, Option<PathBuf>, Option<PendingFileProposal>)>,
 }
 
 pub struct AgentContext<'a> {
@@ -182,6 +199,7 @@ pub struct AgentContext<'a> {
     pub font_size: f32,
     pub accent: Color32,
     pub ai_config: &'a mut AiConfig,
+    pub block_badges: &'a HashMap<u64, super::review::BlockBadgeInfo>,
 }
 
 pub struct AgentPanelState {
@@ -974,7 +992,7 @@ impl AgentPanelState {
         // 2. Poll running background tool execution
         if let Some(job) = self.running_tool.take() {
             match job.rx.try_recv() {
-                Ok((ok, output, undo, reload_path)) => {
+                Ok((ok, output, undo, reload_path, proposal)) => {
                     self.tool_cancel_flag = None;
                     if let Some(m) = self.messages.iter_mut().find(|m| m.id == job.msg_id) {
                         if let Some(tc) = m.tool_calls.iter_mut().find(|t| t.id == job.call_id) {
@@ -1005,7 +1023,16 @@ impl AgentPanelState {
                             }
                         }
                     }
-                    if let Some(rp) = reload_path {
+                    if let Some(prop) = proposal {
+                        self.pending_actions.push(AgentAction::ProposeEdit {
+                            path: prop.path,
+                            proposed: prop.proposed,
+                            is_full_file: true,
+                            block_id: None,
+                            label: prop.label,
+                            snapshot_mtime: prop.snapshot_mtime,
+                        });
+                    } else if let Some(rp) = reload_path {
                         self.pending_actions.push(AgentAction::ReloadFile(rp));
                     }
                     if ok {
@@ -1092,7 +1119,7 @@ impl AgentPanelState {
                 rx,
             });
         } else if had_any_tools && !has_pending && self.steps_in_turn < MAX_AGENT_STEPS {
-            if has_failed_tool && self.tool_repair_attempts >= 1 {
+            if has_failed_tool && self.tool_repair_attempts >= 3 {
                 self.needs_followup = false;
                 if let Some(m) = self.messages.iter_mut().find(|m| m.id == mid) {
                     m.error_text = Some(
@@ -1492,6 +1519,8 @@ impl AgentPanelState {
                                                 &pal,
                                                 accent,
                                                 root,
+                                                ac.active_file,
+                                                ac.block_badges,
                                                 msg.id,
                                                 t,
                                                 copied_ref,
@@ -1624,22 +1653,21 @@ impl AgentPanelState {
                 if let Some(tc) = m.tool_calls.iter_mut().find(|t| t.id == cid) {
                     if let Some(u) = tc.undo.as_mut() {
                         if !u.undone {
-                            let res = match &u.prev_content {
-                                Some(prev) => fs::write(&u.path, prev),
-                                None => fs::remove_file(&u.path),
-                            };
-                            if res.is_ok() {
-                                u.undone = true;
-                                self.pending_actions
-                                    .push(AgentAction::ReloadFile(u.path.clone()));
-                                self.pending_actions.push(AgentAction::Notify(format!(
-                                    "Undid edit to {}",
-                                    u.path
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or("file")
-                                )));
-                            }
+                            u.undone = true;
+                            let fname = u
+                                .path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("file")
+                                .to_string();
+                            self.pending_actions.push(AgentAction::ProposeEdit {
+                                path: u.path.clone(),
+                                proposed: u.prev_content.clone(),
+                                is_full_file: true,
+                                block_id: None,
+                                label: format!("Undo AI edit ({fname})"),
+                                snapshot_mtime: None,
+                            });
                         }
                     }
                 }
@@ -1816,16 +1844,27 @@ impl AgentPanelState {
                 if "/model".starts_with(&cmd) || cmd == "/" {
                     c += 1;
                 }
+                if "/new".starts_with(&cmd) || cmd == "/" { c += 1; }
+                if "/compress".starts_with(&cmd) || cmd == "/" { c += 1; }
+                if "/clear".starts_with(&cmd) || cmd == "/" { c += 1; }
+                if "/help".starts_with(&cmd) || cmd == "/" { c += 1; }
+                if "/fix".starts_with(&cmd) || cmd == "/" { c += 1; }
+                if "/explain".starts_with(&cmd) || cmd == "/" { c += 1; }
+                if "/refactor".starts_with(&cmd) || cmd == "/" { c += 1; }
+                if "/test".starts_with(&cmd) || cmd == "/" { c += 1; }
+                if "/review".starts_with(&cmd) || cmd == "/" { c += 1; }
+                if "/enable".starts_with(&cmd) || cmd == "/" { c += 1; }
+                if "/disable".starts_with(&cmd) || cmd == "/" { c += 1; }
                 c.max(1)
             };
-            let cmds_h = 31.0 + item_count as f32 * 22.0;
+            let cmds_h = (31.0 + item_count as f32 * 22.0) * 1.3;
             let pop_rect = Rect::from_min_max(
                 Pos2::new(
-                    box_rect.left() + box_rect.width() * 0.05,
+                    box_rect.left() + box_rect.width() * 0.0075,
                     (box_rect.top() - 5.0 - cmds_h).max(hdr_rect.bottom()),
                 ),
                 Pos2::new(
-                    box_rect.right() - box_rect.width() * 0.05,
+                    box_rect.right() - box_rect.width() * 0.0075,
                     box_rect.bottom(),
                 ),
             );
@@ -1845,6 +1884,11 @@ impl AgentPanelState {
             );
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(cmds_rect), |ui| {
                 ui.set_clip_rect(cmds_rect);
+                egui::ScrollArea::vertical()
+                    .id_salt("slash_cmds_scroll")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                 if show_modes {
                     ui.label(
                         RichText::new("Select Mode")
@@ -1855,15 +1899,11 @@ impl AgentPanelState {
                     ui.add_space(3.0);
                     for m in [AgentMode::Chat, AgentMode::Plan, AgentMode::Agent] {
                         let active = self.mode == m;
-                        let lbl = format!("{} — {}", m.label(), m.description());
+                        let lbl = if active { format!("★ {} — {}", m.label(), m.description()) } else { format!("{} — {}", m.label(), m.description()) };
                         if ui
                             .selectable_label(
-                                active,
-                                RichText::new(lbl).size(11.0).color(if active {
-                                    ac.accent
-                                } else {
-                                    pal.text_primary
-                                }),
+                                false,
+                                RichText::new(lbl).size(11.0).color(pal.text_primary),
                             )
                             .clicked()
                         {
@@ -1888,15 +1928,11 @@ impl AgentPanelState {
                     } else {
                         for (idx, m) in ac.ai_config.models.iter().enumerate() {
                             let active = ac.ai_config.active_idx == Some(idx);
-                            let lbl = format!("{} ({})", short_model_name(&m.model), m.provider);
+                            let lbl = if active { format!("★ {} ({})", short_model_name(&m.model), m.provider) } else { format!("{} ({})", short_model_name(&m.model), m.provider) };
                             if ui
                                 .selectable_label(
-                                    active,
-                                    RichText::new(lbl).size(11.0).color(if active {
-                                        ac.accent
-                                    } else {
-                                        pal.text_primary
-                                    }),
+                                    false,
+                                    RichText::new(lbl).size(11.0).color(pal.text_primary),
                                 )
                                 .clicked()
                             {
@@ -1940,8 +1976,37 @@ impl AgentPanelState {
                             self.draft = "/model".to_string();
                         }
                     }
+                    for (slash, desc, fill) in [
+                        ("/new", "Start a new chat", "/new"),
+                        ("/compress", "Compact chat & start new with context", "/compress"),
+                        ("/clear", "Clear chat history", "/clear"),
+                        ("/help", "Show available commands", "/help"),
+                        ("/fix", "Fix errors in the active file", "Fix all errors and issues in the currently open file."),
+                        ("/explain", "Explain the active file", "Explain what the currently open file does step by step."),
+                        ("/refactor", "Refactor and clean up code", "Refactor the currently open file for clarity and maintainability without changing behavior."),
+                        ("/test", "Write unit tests for active file", "Write unit tests covering the main functions and edge cases in the currently open file."),
+                        ("/review", "Review code for bugs", "Review the currently open file for bugs, edge cases, and potential improvements."),
+                        ("/enable allow mode", "Auto-approve edits", "/enable allow mode"),
+                        ("/disable allow mode", "Require approval for edits", "/disable allow mode"),
+                    ] {
+                        let key = slash.split_whitespace().next().unwrap_or(slash);
+                        if key.starts_with(&cmd) || cmd == "/" {
+                            if ui
+                                .selectable_label(
+                                    false,
+                                    RichText::new(format!("{slash}  — {desc}"))
+                                        .size(11.0)
+                                        .color(pal.text_primary),
+                                )
+                                .clicked()
+                            {
+                                self.draft = fill.to_string();
+                            }
+                        }
+                    }
                 }
             });
+                });
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.draft.clear();
             }
@@ -3074,7 +3139,35 @@ fn describe_tool_call(
     (summary, target)
 }
 
+thread_local! {
+    static PENDING_FILE_PROPOSAL: std::cell::RefCell<Option<PendingFileProposal>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn execute_tool(
+    name: &str,
+    args: &HashMap<String, String>,
+    root: Option<&Path>,
+    active_file: Option<&Path>,
+    active_content: Option<&str>,
+    show_hidden: bool,
+    cancel: &Arc<AtomicBool>,
+) -> (bool, String, Option<ToolUndoInfo>, Option<PathBuf>, Option<PendingFileProposal>) {
+    PENDING_FILE_PROPOSAL.with(|c| *c.borrow_mut() = None);
+    let (ok, out, undo, reload) = execute_tool_inner(
+        name,
+        args,
+        root,
+        active_file,
+        active_content,
+        show_hidden,
+        cancel,
+    );
+    let prop = PENDING_FILE_PROPOSAL.with(|c| c.borrow_mut().take());
+    (ok, out, undo, reload, prop)
+}
+
+fn execute_tool_inner(
     name: &str,
     args: &HashMap<String, String>,
     root: Option<&Path>,
@@ -3327,19 +3420,29 @@ fn execute_tool(
             };
             let path = resolve_path(p_raw, root);
             let prev = fs::read_to_string(&path).ok();
-            match fs::remove_file(&path) {
-                Ok(()) => (
-                    true,
-                    format!("Deleted file {}", make_rel(&path, root)),
-                    prev.map(|p| ToolUndoInfo {
-                        path: path.clone(),
-                        prev_content: Some(p),
-                        undone: false,
-                    }),
-                    Some(path),
-                ),
-                Err(e) => (false, format!("Failed to delete file: {e}"), None, None),
+            if prev.is_none() {
+                return (false, format!("File not found: {}", make_rel(&path, root)), None, None);
             }
+            let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+            let rel = make_rel(&path, root);
+            PENDING_FILE_PROPOSAL.with(|c| {
+                *c.borrow_mut() = Some(PendingFileProposal {
+                    path: path.clone(),
+                    proposed: None,
+                    label: format!("Delete {rel}"),
+                    snapshot_mtime: mtime,
+                });
+            });
+            (
+                true,
+                format!("Proposed deleting {rel} (awaiting review)."),
+                prev.map(|p| ToolUndoInfo {
+                    path: path.clone(),
+                    prev_content: Some(p),
+                    undone: false,
+                }),
+                None,
+            )
         }
         "delete_folder" => {
             let Some(p_raw) = args.get("path").or_else(|| args.get("filepath")) else {
@@ -3403,27 +3506,32 @@ fn execute_tool(
                 .unwrap_or_default();
             let path = resolve_path(p_raw, root);
             let prev = fs::read_to_string(&path).ok();
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            match fs::write(&path, &contents) {
-                Ok(()) => (
-                    true,
-                    format!(
-                        "{} {} ({} lines)",
-                        if prev.is_some() { "Updated" } else { "Created" },
-                        make_rel(&path, root),
-                        contents.lines().count()
-                    ),
-                    Some(ToolUndoInfo {
-                        path: path.clone(),
-                        prev_content: prev,
-                        undone: false,
-                    }),
-                    Some(path),
+            let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+            let rel = make_rel(&path, root);
+            let label = format!("{} {rel}", if prev.is_some() { "Edit" } else { "Create" });
+            PENDING_FILE_PROPOSAL.with(|c| {
+                *c.borrow_mut() = Some(PendingFileProposal {
+                    path: path.clone(),
+                    proposed: Some(contents.clone()),
+                    label,
+                    snapshot_mtime: mtime,
+                });
+            });
+            (
+                true,
+                format!(
+                    "Proposed {} {} ({} lines, awaiting review).",
+                    if prev.is_some() { "updating" } else { "creating" },
+                    rel,
+                    contents.lines().count()
                 ),
-                Err(e) => (false, format!("Write failed: {e}"), None, None),
-            }
+                Some(ToolUndoInfo {
+                    path: path.clone(),
+                    prev_content: prev,
+                    undone: false,
+                }),
+                None,
+            )
         }
         "single_find_and_replace" => {
             let Some(p_raw) = args.get("path").or_else(|| args.get("filepath")) else {
@@ -3435,20 +3543,29 @@ fn execute_tool(
             let Ok(orig) = fs::read_to_string(&path) else {
                 return (false, format!("Cannot read {}", path.display()), None, None);
             };
+            let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+            let rel = make_rel(&path, root);
             match apply_find_and_replace(&orig, &old_s, &new_s) {
-                Ok(updated) => match fs::write(&path, &updated) {
-                    Ok(()) => (
+                Ok(updated) => {
+                    PENDING_FILE_PROPOSAL.with(|c| {
+                        *c.borrow_mut() = Some(PendingFileProposal {
+                            path: path.clone(),
+                            proposed: Some(updated),
+                            label: format!("Replace in {rel}"),
+                            snapshot_mtime: mtime,
+                        });
+                    });
+                    (
                         true,
-                        format!("Updated {}", make_rel(&path, root)),
+                        format!("Proposed edit to {rel} (awaiting review)."),
                         Some(ToolUndoInfo {
                             path: path.clone(),
                             prev_content: Some(orig),
                             undone: false,
                         }),
-                        Some(path),
-                    ),
-                    Err(e) => (false, format!("Write failed: {e}"), None, None),
-                },
+                        None,
+                    )
+                }
                 Err(msg) => (false, msg, None, None),
             }
         }
@@ -3460,6 +3577,7 @@ fn execute_tool(
             let mut child = match silent_command("cmd.exe")
                 .args(["/C", cmd_str])
                 .current_dir(base)
+                .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -3468,22 +3586,28 @@ fn execute_tool(
                 Err(e) => return (false, format!("Command failed: {e}"), None, None),
             };
             let pid = child.id();
-            let out_handle = child.stdout.take().map(|mut s| {
+            let (out_tx, out_rx) = mpsc::channel();
+            let (err_tx, err_rx) = mpsc::channel();
+            if let Some(mut s) = child.stdout.take() {
                 thread::spawn(move || {
                     let mut buf = Vec::new();
                     let _ = s.read_to_end(&mut buf);
-                    buf
-                })
-            });
-            let err_handle = child.stderr.take().map(|mut s| {
+                    let _ = out_tx.send(buf);
+                });
+            } else {
+                drop(out_tx);
+            }
+            if let Some(mut s) = child.stderr.take() {
                 thread::spawn(move || {
                     let mut buf = Vec::new();
                     let _ = s.read_to_end(&mut buf);
-                    buf
-                })
-            });
+                    let _ = err_tx.send(buf);
+                });
+            } else {
+                drop(err_tx);
+            }
             let start = Instant::now();
-            let timeout = Duration::from_secs(60);
+            let timeout = Duration::from_secs(20);
             let exit_status = loop {
                 if cancel.load(Ordering::Relaxed) {
                     let _ = silent_command("taskkill")
@@ -3501,7 +3625,7 @@ fn execute_tool(
                     let _ = child.wait();
                     return (
                         false,
-                        "Command timed out after 60s and was terminated.".to_string(),
+                        "Command timed out after 20s and was terminated.".to_string(),
                         None,
                         None,
                     );
@@ -3512,8 +3636,8 @@ fn execute_tool(
                     Err(_) => break None,
                 }
             };
-            let stdout_bytes = out_handle.and_then(|h| h.join().ok()).unwrap_or_default();
-            let stderr_bytes = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+            let stdout_bytes = out_rx.recv_timeout(Duration::from_millis(500)).unwrap_or_default();
+            let stderr_bytes = err_rx.recv_timeout(Duration::from_millis(500)).unwrap_or_default();
             let stdout = String::from_utf8_lossy(&stdout_bytes);
             let stderr = String::from_utf8_lossy(&stderr_bytes);
             let mut combined = String::new();
@@ -3783,25 +3907,36 @@ fn draw_tool_call_card(
                             pending_actions.push(AgentAction::OpenFile(tp));
                         }
                     } else if !tc.summary.is_empty() {
-                        let right_reserve = if tc.status == ToolStatus::PendingApproval {
-                            108.0
-                        } else if tc.undo.is_some() {
-                            56.0
-                        } else {
-                            64.0
-                        };
-                        let max_sum_w = (ui.available_width() - right_reserve).max(36.0);
-                        ui.add_sized(
-                            Vec2::new(max_sum_w, 16.0),
-                            egui::Label::new(
-                                RichText::new(&tc.summary)
-                                    .size(10.5)
-                                    .monospace()
-                                    .color(pal.text_primary),
+                        let popup_id = ui.make_persistent_id(("tool_cmd_popup", msg_id, tc.id));
+                        let resp = ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("...")
+                                        .size(10.5)
+                                        .monospace()
+                                        .color(pal.text_dim),
+                                )
+                                .frame(false),
                             )
-                            .truncate(),
-                        )
-                        .on_hover_text(&tc.summary);
+                            .on_hover_text("Click to view full command");
+                        if resp.clicked() {
+                            ui.memory_mut(|m| m.toggle_popup(popup_id));
+                        }
+                        egui::popup_below_widget(
+                            ui,
+                            popup_id,
+                            &resp,
+                            egui::PopupCloseBehavior::CloseOnClickOutside,
+                            |ui| {
+                                ui.set_max_width(360.0);
+                                ui.label(
+                                    RichText::new(&tc.summary)
+                                        .size(11.0)
+                                        .monospace()
+                                        .color(pal.text_primary),
+                                );
+                            },
+                        );
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3961,73 +4096,6 @@ fn draw_live_tool_pill(
         .rect_filled(seg_r, Rounding::same(1.0), blend_alpha(accent, 0.85));
 }
 
-fn draw_empty_state(
-    ui: &mut egui::Ui,
-    pal: &theme::Palette,
-    accent: Color32,
-    ai_config: &AiConfig,
-) -> Option<String> {
-    let mut picked = None;
-    ui.add_space(28.0);
-    ui.vertical_centered(|ui| {
-        let (ir, _) = ui.allocate_exact_size(Vec2::new(28.0, 28.0), Sense::hover());
-        let c = ir.center();
-        let s = Stroke::new(1.8_f32, accent);
-        ui.painter()
-            .circle_stroke(c, 11.0, Stroke::new(1.2_f32, pal.border_strong));
-        ui.painter()
-            .line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(5.0, 0.0)], s);
-        ui.painter()
-            .line_segment([c + Vec2::new(0.0, -5.0), c + Vec2::new(0.0, 5.0)], s);
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("Agent Mode")
-                .size(14.0)
-                .strong()
-                .color(pal.text_bright),
-        );
-        ui.add_space(3.0);
-        let subtitle = match ai_config.active_model() {
-            Some(m) => format!("Using {} · {}", m.model, m.provider),
-            None => "Add a model in Settings → AI Providers to start".to_string(),
-        };
-        ui.label(RichText::new(subtitle).size(11.0).color(pal.text_muted));
-        ui.add_space(16.0);
-        for (title, prompt) in [
-            (
-                "Explain active file",
-                "Explain what the currently open file does step by step.",
-            ),
-            (
-                "Find bugs in workspace",
-                "Inspect the workspace files and point out any bugs or issues.",
-            ),
-            (
-                "Suggest improvements",
-                "Review the open file and suggest clean improvements.",
-            ),
-        ] {
-            let resp = Frame::none()
-                .fill(pal.bg_input)
-                .stroke(Stroke::new(0.9_f32, pal.border))
-                .rounding(Rounding::same(6.0))
-                .inner_margin(Margin::symmetric(12.0, 7.0))
-                .show(ui, |ui| {
-                    ui.set_width((ui.available_width() - 36.0).clamp(140.0, 260.0));
-                    ui.label(RichText::new(title).size(11.2).color(pal.text_primary));
-                })
-                .response
-                .interact(Sense::click());
-            if resp.clicked() {
-                picked = Some(prompt.to_string());
-            }
-            ui.add_space(6.0);
-        }
-    });
-    picked
-}
-
-#[derive(Clone, Debug)]
 enum MdSpan {
     Text {
         text: String,
@@ -4506,6 +4574,8 @@ fn draw_inline_markdown(
     pal: &theme::Palette,
     accent: Color32,
     root: Option<&Path>,
+    active_file: Option<&Path>,
+    block_badges: &HashMap<u64, super::review::BlockBadgeInfo>,
     msg_id: u64,
     t: f32,
     last_copied: &mut Option<(String, Instant)>,
@@ -4557,6 +4627,8 @@ fn draw_inline_markdown(
                     let key = format!("cb_{msg_id}_{block_idx}");
                     let copied = last_copied.as_ref().is_some_and(|(k, _)| k == &key);
                     let egui_ctx = ui.ctx().clone();
+                    let bid = super::review::stable_block_id(msg_id, &code);
+                    let badge = block_badges.get(&bid);
                     draw_code_block_card(
                         ui,
                         &code,
@@ -4565,6 +4637,9 @@ fn draw_inline_markdown(
                         pal,
                         accent,
                         copied,
+                        bid,
+                        active_file,
+                        badge,
                         || {
                             egui_ctx.copy_text(code.clone());
                             *last_copied = Some((key.clone(), Instant::now()));
@@ -4866,6 +4941,9 @@ fn draw_code_block_card(
     pal: &theme::Palette,
     accent: Color32,
     copied: bool,
+    block_id: u64,
+    active_file: Option<&Path>,
+    badge: Option<&super::review::BlockBadgeInfo>,
     on_copy: impl FnOnce(),
     actions: &mut Vec<AgentAction>,
 ) {
@@ -4895,8 +4973,46 @@ fn draw_code_block_card(
                         ui.label(RichText::new(lang).size(10.0).color(pal.text_muted));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
-                            if small_pill_btn(ui, "Apply", pal.bg_hover, accent).clicked() {
-                                actions.push(AgentAction::ApplyCode(code.to_string()));
+                            if let Some(b) = badge {
+                                let st_col = match b.status {
+                                    super::review::BlockApplyStatus::Accepted => theme::ACCENT_GREEN,
+                                    super::review::BlockApplyStatus::Rejected => theme::ACCENT_RED,
+                                    super::review::BlockApplyStatus::PartlyAccepted => theme::ACCENT_YELLOW,
+                                    _ => accent,
+                                };
+                                let lbl = format!(
+                                    "{} · {} (+{} / -{})",
+                                    b.status.label(),
+                                    b.file_name,
+                                    b.added,
+                                    b.removed
+                                );
+                                if small_pill_btn(ui, &lbl, pal.bg_hover, st_col)
+                                    .on_hover_text("Jump to first chunk in review")
+                                    .clicked()
+                                {
+                                    actions.push(AgentAction::JumpToReview(b.file_path.clone()));
+                                }
+                            } else if small_pill_btn(ui, "Apply", pal.bg_hover, accent).clicked() {
+                                if let Some(fp) = active_file {
+                                    actions.push(AgentAction::ProposeEdit {
+                                        path: fp.to_path_buf(),
+                                        proposed: Some(code.to_string()),
+                                        is_full_file: false,
+                                        block_id: Some(block_id),
+                                        label: format!(
+                                            "Apply snippet to {}",
+                                            fp.file_name()
+                                                .and_then(|n| n.to_str())
+                                                .unwrap_or("file")
+                                        ),
+                                        snapshot_mtime: None,
+                                    });
+                                } else {
+                                    actions.push(AgentAction::Notify(
+                                        "Open a file first to apply code snippet".to_string(),
+                                    ));
+                                }
                             }
                             let c_lbl = if copied { "Copied" } else { "Copy" };
                             let c_col = if copied {
@@ -4926,13 +5042,58 @@ fn draw_code_block_card(
 
 fn lang_to_path(lang: &str) -> PathBuf {
     let ext = match lang.to_ascii_lowercase().as_str() {
-        "py" | "python" => "py",
+        "py" | "python" | "pyi" => "py",
+        "c" | "h" => "c",
+        "cpp" | "c++" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "cuda" | "cu" => "cpp",
         "rs" | "rust" => "rs",
-        "js" | "javascript" | "jsx" | "ts" | "typescript" | "tsx" => "js",
-        "json" => "json",
-        "toml" | "yaml" | "yml" => "toml",
-        "html" | "css" | "xml" => "html",
-        "md" | "markdown" => "md",
+        "lua" | "luau" => "lua",
+        "js" | "javascript" | "jsx" | "mjs" | "cjs" => "js",
+        "ts" | "typescript" | "tsx" | "mts" | "cts" => "ts",
+        "java" => "java",
+        "rb" | "ruby" | "rake" => "rb",
+        "go" | "golang" => "go",
+        "cs" | "csharp" | "c#" => "cs",
+        "zig" => "zig",
+        "asm" | "s" | "nasm" | "assembly" | "x86" => "asm",
+        "swift" => "swift",
+        "kt" | "kotlin" => "kt",
+        "dart" => "dart",
+        "php" => "php",
+        "sh" | "bash" | "zsh" | "shell" | "fish" => "sh",
+        "ps1" | "powershell" | "pwsh" => "ps1",
+        "bat" | "cmd" | "batch" => "bat",
+        "sql" | "sqlite" | "postgres" | "postgresql" | "mysql" => "sql",
+        "scala" => "scala",
+        "hs" | "haskell" => "hs",
+        "ex" | "exs" | "elixir" => "ex",
+        "r" => "r",
+        "pl" | "perl" => "pl",
+        "glsl" | "hlsl" | "wgsl" | "vert" | "frag" | "shader" => "glsl",
+        "css" | "scss" | "sass" | "less" => "css",
+        "html" | "htm" | "xml" | "svg" | "vue" | "svelte" => "html",
+        "json" | "jsonc" | "json5" => "json",
+        "toml" | "yaml" | "yml" | "ini" | "cfg" | "env" => "toml",
+        "md" | "markdown" | "mdx" => "md",
+        "dockerfile" | "docker" => "dockerfile",
+        "makefile" | "make" | "mk" | "cmake" => "mk",
+        "proto" | "protobuf" => "proto",
+        "graphql" | "gql" => "graphql",
+        "tf" | "terraform" | "hcl" => "tf",
+        "nix" => "nix",
+        "jl" | "julia" => "jl",
+        "nim" => "nim",
+        "odin" => "odin",
+        "v" | "vlang" => "v",
+        "sol" | "solidity" => "sol",
+        "f90" | "f95" | "fortran" => "f90",
+        "pas" | "pascal" => "pas",
+        "matlab" | "m" => "m",
+        "objc" | "objective-c" | "mm" => "mm",
+        "groovy" | "gradle" => "groovy",
+        "clj" | "clojure" => "clj",
+        "erl" | "erlang" => "erl",
+        "ml" | "ocaml" => "ml",
+        "fs" | "fsharp" | "f#" => "fs",
         _ => "txt",
     };
     PathBuf::from(format!("agent.{ext}"))

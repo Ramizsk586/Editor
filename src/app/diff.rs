@@ -190,16 +190,7 @@ impl DiffView {
             .iter()
             .filter(|r| matches!(r.kind, DiffRowKind::Removed | DiffRowKind::Modified))
             .count();
-        let is_python = self
-            .path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| {
-                e.eq_ignore_ascii_case("py")
-                    || e.eq_ignore_ascii_case("pyw")
-                    || e.eq_ignore_ascii_case("pyi")
-            })
-            .unwrap_or(false);
+        let has_syntax = syntax::detect_language(&self.path) != syntax::Language::Plain;
         let rel_parts: Vec<String> = if let Some(r) = root {
             self.path
                 .strip_prefix(r)
@@ -419,8 +410,9 @@ impl DiffView {
                             let text_y = (rr.center().y - font_size * 0.62).max(rr.top());
                             let l_clip = left_r.intersect(ui.clip_rect());
                             if !row.old_text.is_empty() {
-                                if is_python {
-                                    let job = syntax::highlight_code(
+                                if has_syntax {
+                                    let job = syntax::highlight_code_for(
+                                        &self.path,
                                         &row.old_text,
                                         font_size,
                                         f32::INFINITY,
@@ -446,8 +438,9 @@ impl DiffView {
                             }
                             let r_clip = right_r.intersect(ui.clip_rect());
                             if !row.new_text.is_empty() {
-                                if is_python {
-                                    let job = syntax::highlight_code(
+                                if has_syntax {
+                                    let job = syntax::highlight_code_for(
+                                        &self.path,
                                         &row.new_text,
                                         font_size,
                                         f32::INFINITY,

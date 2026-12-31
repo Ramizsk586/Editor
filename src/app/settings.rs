@@ -66,15 +66,6 @@ fn shorten_executable_path(path: &str) -> String {
         format!("{}{}...{}{}", prefix, separator, separator, file_name)
     }
 }
-const API_FORMATS: [(&str, &str); 6] = [
-    ("openai", "OpenAI Chat (/chat/completions)"),
-    ("openai-responses", "OpenAI Responses (/responses)"),
-    ("anthropic", "Anthropic (/messages)"),
-    ("opencode", "OpenCode (/chat/completions)"),
-    ("ollama", "Ollama Chat (/api/chat)"),
-    ("ollama-generate", "Ollama Generate (/api/generate)"),
-];
-
 #[derive(Clone)]
 struct StagedModel {
     id: String,
@@ -104,6 +95,8 @@ pub struct EditorSettings {
     pub show_btn_run: bool,
     pub show_btn_debug: bool,
     pub line_highlight_alpha: f32,
+    pub diff_highlight_intensity: f32,
+    pub diff_anim_speed: String,
     pub diagnostics_enabled: bool,
     pub term_font_size: f32,
     pub term_autocomplete: bool,
@@ -129,6 +122,9 @@ pub struct EditorSettings {
     draft_models: Vec<StagedModel>,
     draft_show_key: bool,
     draft_error: Option<String>,
+    detected_models: Vec<(String, bool)>,
+    detecting_models: bool,
+    detected_models_rx: Option<std::sync::mpsc::Receiver<Result<Vec<String>, String>>>,
 }
 
 impl Default for EditorSettings {
@@ -155,6 +151,8 @@ impl Default for EditorSettings {
             show_btn_run: true,
             show_btn_debug: true,
             line_highlight_alpha: 0.06,
+            diff_highlight_intensity: 0.5,
+            diff_anim_speed: "normal".to_string(),
             diagnostics_enabled: true,
             term_font_size: 12.0,
             term_autocomplete: true,
@@ -180,6 +178,9 @@ impl Default for EditorSettings {
             draft_models: Vec::new(),
             draft_show_key: false,
             draft_error: None,
+            detected_models: Vec::new(),
+            detecting_models: false,
+            detected_models_rx: None,
         }
     }
 }
@@ -361,6 +362,16 @@ impl EditorSettings {
                         s.accent_idx = n.min(ACCENT_SWATCHES.len() - 1);
                     }
                 }
+                "diff_highlight_intensity" => {
+                    if let Ok(n) = v.parse::<f32>() {
+                        s.diff_highlight_intensity = n.clamp(0.1, 1.0);
+                    }
+                }
+                "diff_anim_speed" => {
+                    s.diff_anim_speed = crate::app::review::DiffAnimSpeed::from_str_key(v)
+                        .as_str_key()
+                        .to_string();
+                }
                 _ => {}
             }
         }
@@ -377,7 +388,7 @@ impl EditorSettings {
             ThemeMode::System => "system",
         };
         let data = format!(
-            "font_size={}\ntab_size={}\nshow_line_numbers={}\nshow_indent_guides={}\nauto_pairs={}\nmatch_brackets={}\nword_wrap={}\nauto_save={}\nauto_save_delay_ms={}\nauto_save_on_focus_loss={}\nformat_on_save={}\nshow_hover_docs={}\nshow_hidden_files={}\nshow_minimap={}\nshow_btn_split={}\nshow_btn_md_edit={}\nshow_btn_md_split={}\nshow_btn_md_preview={}\nshow_btn_run={}\nshow_btn_debug={}\nline_highlight_alpha={}\ndiagnostics_enabled={}\nterm_font_size={}\nterm_autocomplete={}\nterm_clear_on_run={}\nterm_shell={}\nterm_tab_style={}\ntheme_mode={}\ncolor_theme_idx={}\naccent_idx={}\n",
+            "font_size={}\ntab_size={}\nshow_line_numbers={}\nshow_indent_guides={}\nauto_pairs={}\nmatch_brackets={}\nword_wrap={}\nauto_save={}\nauto_save_delay_ms={}\nauto_save_on_focus_loss={}\nformat_on_save={}\nshow_hover_docs={}\nshow_hidden_files={}\nshow_minimap={}\nshow_btn_split={}\nshow_btn_md_edit={}\nshow_btn_md_split={}\nshow_btn_md_preview={}\nshow_btn_run={}\nshow_btn_debug={}\nline_highlight_alpha={}\ndiff_highlight_intensity={}\ndiff_anim_speed={}\ndiagnostics_enabled={}\nterm_font_size={}\nterm_autocomplete={}\nterm_clear_on_run={}\nterm_shell={}\nterm_tab_style={}\ntheme_mode={}\ncolor_theme_idx={}\naccent_idx={}\n",
             self.font_size,
             self.tab_size,
             self.show_line_numbers,
@@ -399,6 +410,8 @@ impl EditorSettings {
             self.show_btn_run,
             self.show_btn_debug,
             self.line_highlight_alpha,
+            self.diff_highlight_intensity,
+            self.diff_anim_speed,
             self.diagnostics_enabled,
             self.term_font_size,
             self.term_autocomplete,
@@ -430,20 +443,6 @@ impl EditorSettings {
         self.ai_config = ai;
         self.local_ai = local;
         self.save();
-    }
-
-    pub fn open_preset_modal(
-        &mut self,
-        provider: &str,
-        api_format: &str,
-        endpoint: &str,
-        model: &str,
-    ) {
-        self.open_add_model_modal();
-        self.draft_provider = provider.to_string();
-        self.draft_api_format = api_format.to_string();
-        self.draft_endpoint = endpoint.to_string();
-        self.draft_model_input = model.to_string();
     }
 
     fn activate_local_in_ai_config(&mut self, model: &LocalModelFile, endpoint: &str) {
@@ -1011,6 +1010,167 @@ impl EditorSettings {
                                             },
                                         );
                                         self.auto_save = autosave;
+                                    });
+
+                                ui.add_space(18.0);
+                                ui.label(
+                                    RichText::new("AI Diff & Review")
+                                        .size(12.2)
+                                        .color(theme::TEXT_MUTED),
+                                );
+                                ui.add_space(8.0);
+                                Frame::none()
+                                    .fill(bg_card)
+                                    .stroke(Stroke::new(1.0_f32, card_border))
+                                    .rounding(Rounding::same(10.0))
+                                    .inner_margin(Margin::symmetric(16.0, 4.0))
+                                    .show(ui, |ui| {
+                                        let mut pct = (self.diff_highlight_intensity * 100.0).round();
+                                        draw_setting_row(
+                                            ui,
+                                            "Highlight intensity",
+                                            "Opacity of green/red diff boxes and borders (live preview).",
+                                            |ui| {
+                                                ui.horizontal(|ui| {
+                                                    let sl_w = 136.0_f32;
+                                                    let sl_h = 20.0_f32;
+                                                    let (sr, sresp) = ui.allocate_exact_size(
+                                                        Vec2::new(sl_w, sl_h),
+                                                        Sense::click_and_drag(),
+                                                    );
+                                                    let pad = 7.0_f32;
+                                                    let track_l = sr.left() + pad;
+                                                    let track_r = sr.right() - pad;
+                                                    let track_w = (track_r - track_l).max(1.0);
+                                                    if sresp.clicked() || sresp.dragged() {
+                                                        if let Some(pos) = sresp.interact_pointer_pos() {
+                                                            let frac = ((pos.x - track_l) / track_w).clamp(0.0, 1.0);
+                                                            let raw = 10.0 + frac * 90.0;
+                                                            pct = (raw / 5.0).round() * 5.0;
+                                                            self.diff_highlight_intensity = (pct / 100.0).clamp(0.1, 1.0);
+                                                            self.save();
+                                                        }
+                                                    }
+                                                    let cy = sr.center().y;
+                                                    let frac = ((pct - 10.0) / 90.0).clamp(0.0, 1.0);
+                                                    let thumb_x = track_l + frac * track_w;
+                                                    // Background rail
+                                                    ui.painter().rect_filled(
+                                                        Rect::from_min_max(
+                                                            Pos2::new(track_l, cy - 2.5),
+                                                            Pos2::new(track_r, cy + 2.5),
+                                                        ),
+                                                        Rounding::same(2.5),
+                                                        Color32::from_rgb(70, 70, 62),
+                                                    );
+                                                    // Filled accent rail
+                                                    ui.painter().rect_filled(
+                                                        Rect::from_min_max(
+                                                            Pos2::new(track_l, cy - 2.5),
+                                                            Pos2::new(thumb_x, cy + 2.5),
+                                                        ),
+                                                        Rounding::same(2.5),
+                                                        accent,
+                                                    );
+                                                    // Thumb handle
+                                                    ui.painter().circle_filled(
+                                                        Pos2::new(thumb_x, cy),
+                                                        6.5,
+                                                        if sresp.hovered() || sresp.dragged() {
+                                                            Color32::WHITE
+                                                        } else {
+                                                            theme::TEXT_BRIGHT
+                                                        },
+                                                    );
+                                                    ui.painter().circle_stroke(
+                                                        Pos2::new(thumb_x, cy),
+                                                        6.5,
+                                                        Stroke::new(1.5_f32, accent),
+                                                    );
+                                                    ui.label(
+                                                        RichText::new(format!("{}%", pct as i32))
+                                                            .size(11.5)
+                                                            .monospace()
+                                                            .color(theme::TEXT_BRIGHT),
+                                                    );
+                                                });
+                                            },
+                                        );
+                                        // Live mini preview bar showing both red & green boxes
+                                        ui.add_space(2.0);
+                                        let pv_int = self.diff_highlight_intensity;
+                                        let is_light = theme::palette().is_light;
+                                        let del_bg = crate::app::review::diff_del_bg(pv_int);
+                                        let del_br = crate::app::review::diff_del_border(pv_int);
+                                        let add_bg = crate::app::review::diff_add_bg(pv_int);
+                                        let add_br = crate::app::review::diff_add_border(pv_int);
+                                        let txt_col = if is_light {
+                                            Color32::from_rgb(24, 24, 27)
+                                        } else {
+                                            Color32::from_rgb(240, 240, 236)
+                                        };
+                                        Frame::none()
+                                            .fill(del_bg)
+                                            .stroke(Stroke::new(1.0_f32, del_br))
+                                            .rounding(Rounding::same(3.0))
+                                            .inner_margin(Margin::symmetric(8.0, 2.0))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.label(
+                                                    RichText::new("- let sum = 0")
+                                                        .size(11.0)
+                                                        .monospace()
+                                                        .color(txt_col),
+                                                );
+                                            });
+                                        ui.add_space(2.0);
+                                        Frame::none()
+                                            .fill(add_bg)
+                                            .stroke(Stroke::new(1.0_f32, add_br))
+                                            .rounding(Rounding::same(3.0))
+                                            .inner_margin(Margin::symmetric(8.0, 2.0))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.label(
+                                                    RichText::new("+ let sum = 0; const tax = 0.18;")
+                                                        .size(11.0)
+                                                        .monospace()
+                                                        .color(txt_col),
+                                                );
+                                            });
+                                        ui.add_space(6.0);
+                                        draw_row_divider(ui, divider_col);
+
+                                        let cur_speed = crate::app::review::DiffAnimSpeed::from_str_key(&self.diff_anim_speed);
+                                        draw_setting_row(
+                                            ui,
+                                            "Animation speed",
+                                            "Typing speed when AI writes code into the editor.",
+                                            |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
+                                                    for sp in [
+                                                        crate::app::review::DiffAnimSpeed::Slow,
+                                                        crate::app::review::DiffAnimSpeed::Normal,
+                                                        crate::app::review::DiffAnimSpeed::Fast,
+                                                        crate::app::review::DiffAnimSpeed::Off,
+                                                    ] {
+                                                        let active = cur_speed == sp;
+                                                        let btn = egui::Button::new(
+                                                            RichText::new(sp.label())
+                                                                .size(11.2)
+                                                                .color(if active { Color32::WHITE } else { theme::TEXT_PRIMARY }),
+                                                        )
+                                                        .fill(if active { accent } else { Color32::from_rgb(44, 44, 38) })
+                                                        .rounding(Rounding::same(6.0));
+                                                        if ui.add_sized([54.0, 24.0], btn).clicked() {
+                                                            self.diff_anim_speed = sp.as_str_key().to_string();
+                                                            self.save();
+                                                        }
+                                                    }
+                                                });
+                                            },
+                                        );
                                     });
 
                                 ui.add_space(18.0);
@@ -2978,10 +3138,82 @@ impl EditorSettings {
             });
     }
 
+const PROVIDER_PRESETS: [(&str, &str, &str); 15] = [
+    ("OpenCode", "https://opencode.ai/inference/openai/v1", "opencode"),
+    ("OpenAI", "https://api.openai.com/v1", "openai"),
+    ("Anthropic", "https://api.anthropic.com/v1", "anthropic"),
+    ("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "openai"),
+    ("OpenRouter", "https://openrouter.ai/api/v1", "openai"),
+    ("DeepSeek", "https://api.deepseek.com/v1", "openai"),
+    ("Groq", "https://api.groq.com/openai/v1", "openai"),
+    ("Mistral", "https://api.mistral.ai/v1", "openai"),
+    ("xAI (Grok)", "https://api.x.ai/v1", "openai"),
+    ("Together AI", "https://api.together.xyz/v1", "openai"),
+    ("Fireworks AI", "https://api.fireworks.ai/inference/v1", "openai"),
+    ("Perplexity", "https://api.perplexity.ai", "openai"),
+    ("Ollama (Local)", "http://localhost:11434/v1", "ollama"),
+    ("LM Studio (Local)", "http://localhost:1234/v1", "openai"),
+    ("vLLM (Local)", "http://localhost:8000/v1", "openai"),
+];
+
+/// Default free OpenCode models: `(model_id, enabled_by_default, reasoning, images)`.
+const OPENCODE_FREE_MODELS: [(&str, bool, bool, bool); 10] = [
+    ("big-pickle", true, true, false),
+    ("deepseek-v4.1-flash-free", true, true, true),
+    ("flint-v1.1-free", false, true, false),
+    ("hy4-flash-free", false, true, true),
+    ("iceman-free", false, true, false),
+    ("jev-1.13-free", false, false, true),
+    ("mimo-v2.6-flash-free", false, true, false),
+    ("muse-ember-1.1-free", false, true, false),
+    ("nemotron-3.5-lightning-free", false, false, false),
+    ("nemotron-3.5-super-vl-free", false, false, true),
+];
+
     /// Renders the centered "Add custom AI provider" modal matching the user's screenshot.
     pub fn draw_model_modal(&mut self, ctx: &egui::Context) {
         if !self.model_modal_open {
             return;
+        }
+        if let Some(rx) = &self.detected_models_rx {
+            match rx.try_recv() {
+                Ok(Ok(models)) => {
+                    self.detecting_models = false;
+                    for m in models {
+                        if !self.draft_models.iter().any(|dm| dm.id == m) {
+                            let (reasoning, images) = if self.draft_api_format == "opencode" {
+                                Self::OPENCODE_FREE_MODELS
+                                    .iter()
+                                    .find(|(mid, _, _, _)| *mid == m.as_str())
+                                    .map(|(_, _, r, im)| (*r, *im))
+                                    .unwrap_or((self.draft_reasoning, self.draft_images))
+                            } else {
+                                (self.draft_reasoning, self.draft_images)
+                            };
+                            self.draft_models.push(StagedModel {
+                                id: m,
+                                reasoning,
+                                images,
+                            });
+                        }
+                    }
+                    self.detected_models.clear();
+                    self.detected_models_rx = None;
+                    self.draft_error = None;
+                }
+                Ok(Err(err)) => {
+                    self.detecting_models = false;
+                    self.detected_models_rx = None;
+                    self.draft_error = Some(err);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint();
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.detecting_models = false;
+                    self.detected_models_rx = None;
+                }
+            }
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.model_modal_open = false;
@@ -3073,7 +3305,7 @@ impl EditorSettings {
 
                         ui.add_space(14.0);
 
-                        // Row 1: Provider name (full width)
+                        // Row 1: Provider name with inline code-suggestion-style popup
                         ui.label(
                             RichText::new("Provider name")
                                 .size(11.8)
@@ -3081,15 +3313,131 @@ impl EditorSettings {
                                 .color(theme::TEXT_BRIGHT),
                         );
                         ui.add_space(4.0);
-                        draw_modal_input(
+                        let pname_id = Id::new("modal_provider_name");
+                        let pname_resp = draw_modal_input(
                             ui,
                             "modal_provider_name",
                             &mut self.draft_provider,
-                            "Local vLLM",
+                            "Type or pick a provider (e.g. OpenCode, OpenAI, Groq)...",
                             modal_w,
                             false,
                             accent,
                         );
+                        let popup_flag_id = Id::new("provider_suggest_open");
+                        let mut popup_open = ui.ctx().data(|d| d.get_temp::<bool>(popup_flag_id).unwrap_or(false));
+                        if !is_edit && (pname_resp.has_focus() || pname_resp.clicked()) {
+                            popup_open = true;
+                        }
+                        if is_edit || ui.input(|i| i.key_pressed(Key::Escape)) {
+                            popup_open = false;
+                        }
+                        if popup_open && !is_edit {
+                            let q = self.draft_provider.trim().to_lowercase();
+                            let matches: Vec<_> = Self::PROVIDER_PRESETS
+                                .iter()
+                                .filter(|(name, _, _)| q.is_empty() || name.to_lowercase().contains(&q))
+                                .collect();
+                            if !matches.is_empty() {
+                                let enter_pick = pname_resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                                let mut picked: Option<(&str, &str, &str)> = None;
+                                if enter_pick {
+                                    picked = Some(*matches[0]);
+                                }
+                                let pop_pos = Pos2::new(
+                                    pname_resp.rect.left() - 10.0,
+                                    pname_resp.rect.bottom() + 10.0,
+                                );
+                                let pop_resp = egui::Area::new(Id::new("provider_suggest_popup"))
+                                    .order(Order::Tooltip)
+                                    .fixed_pos(pop_pos)
+                                    .show(ctx, |ui| {
+                                        Frame::none()
+                                            .fill(Color32::from_rgb(28, 28, 25))
+                                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(72, 72, 62)))
+                                            .rounding(Rounding::same(8.0))
+                                            .shadow(egui::Shadow {
+                                                offset: Vec2::new(0.0, 6.0),
+                                                blur: 16.0,
+                                                spread: 0.0,
+                                                color: Color32::from_black_alpha(130),
+                                            })
+                                            .inner_margin(Margin::symmetric(4.0, 4.0))
+                                            .show(ui, |ui| {
+                                                ui.set_width(modal_w - 8.0);
+                                                egui::ScrollArea::vertical()
+                                                    .id_salt("provider_presets_scroll")
+                                                    .max_height(160.0)
+                                                    .show(ui, |ui| {
+                                                        for (idx, &(name, url, fmt)) in matches.iter().enumerate() {
+                                                            let is_first = idx == 0;
+                                                            let (rr, rresp) = ui.allocate_exact_size(
+                                                                Vec2::new(modal_w - 16.0, 26.0),
+                                                                Sense::click(),
+                                                            );
+                                                            if rresp.hovered() || is_first {
+                                                                ui.painter().rect_filled(
+                                                                    rr,
+                                                                    Rounding::same(5.0),
+                                                                    if rresp.hovered() {
+                                                                        theme::BG_HOVER
+                                                                    } else {
+                                                                        Color32::from_rgb(42, 42, 36)
+                                                                    },
+                                                                );
+                                                            }
+                                                            ui.painter().text(
+                                                                Pos2::new(rr.left() + 10.0, rr.center().y),
+                                                                Align2::LEFT_CENTER,
+                                                                name,
+                                                                FontId::proportional(12.2),
+                                                                if rresp.hovered() || is_first {
+                                                                    theme::TEXT_BRIGHT
+                                                                } else {
+                                                                    theme::TEXT_PRIMARY
+                                                                },
+                                                            );
+                                                            if is_first && pname_resp.has_focus() {
+                                                                ui.painter().text(
+                                                                    Pos2::new(rr.right() - 10.0, rr.center().y),
+                                                                    Align2::RIGHT_CENTER,
+                                                                    "Enter",
+                                                                    FontId::proportional(10.0),
+                                                                    theme::TEXT_DIM,
+                                                                );
+                                                            }
+                                                            if rresp.clicked() {
+                                                                picked = Some((name, url, fmt));
+                                                            }
+                                                        }
+                                                    });
+                                            });
+                                    });
+                                ctx.move_to_top(pop_resp.response.layer_id);
+                                if let Some((name, url, fmt)) = picked {
+                                    self.draft_provider = name.to_string();
+                                    self.draft_endpoint = url.to_string();
+                                    self.draft_api_format = fmt.to_string();
+                                    self.detected_models.clear();
+                                    if fmt == "opencode" {
+                                        for &(id, enabled, reasoning, images) in &Self::OPENCODE_FREE_MODELS {
+                                            if enabled && !self.draft_models.iter().any(|dm| dm.id == id) {
+                                                self.draft_models.push(StagedModel {
+                                                    id: id.to_string(),
+                                                    reasoning,
+                                                    images,
+                                                });
+                                            }
+                                        }
+                                    }
+                                    self.draft_error = None;
+                                    popup_open = false;
+                                    ui.ctx().memory_mut(|m| m.surrender_focus(pname_id));
+                                }
+                            } else {
+                                popup_open = false;
+                            }
+                        }
+                        ui.ctx().data_mut(|d| d.insert_temp(popup_flag_id, popup_open));
 
                         ui.add_space(12.0);
 
@@ -3104,7 +3452,7 @@ impl EditorSettings {
                         let url_hint = match self.draft_api_format.as_str() {
                             "anthropic" => "https://api.anthropic.com/v1",
                             "ollama" | "ollama-generate" => "http://localhost:11434",
-                            "opencode" => "https://opencode.ai/zen/v1",
+                            "opencode" => "https://opencode.ai/inference/openai/v1",
                             _ => "https://api.example.com/v1",
                         };
                         draw_modal_input(
@@ -3238,6 +3586,88 @@ impl EditorSettings {
                                 self.draft_show_key = !self.draft_show_key;
                             }
                         }
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            let btn_lbl = if self.detecting_models {
+                                "Detecting models..."
+                            } else {
+                                "Detect Models"
+                            };
+                            let detect_btn = egui::Button::new(
+                                RichText::new(btn_lbl).size(11.5).color(theme::TEXT_BRIGHT),
+                            )
+                            .fill(Color32::from_rgb(44, 44, 38))
+                            .stroke(Stroke::new(1.0_f32, accent.gamma_multiply(0.6)))
+                            .rounding(Rounding::same(6.0));
+                            if ui
+                                .add_enabled(!self.detecting_models && !self.draft_endpoint.trim().is_empty(), detect_btn)
+                                .clicked()
+                            {
+                                self.detecting_models = true;
+                                self.draft_error = None;
+                                let endpoint = self.draft_endpoint.trim().trim_end_matches('/').to_string();
+                                let api_key = self.draft_api_key.trim().to_string();
+                                let fmt = self.draft_api_format.clone();
+                                let (tx, rx) = std::sync::mpsc::channel();
+                                self.detected_models_rx = Some(rx);
+                                std::thread::spawn(move || {
+                                    let url = format!("{endpoint}/models");
+                                    let mut cmd = std::process::Command::new("curl.exe");
+                                    cmd.args(["-sS", "--max-time", "12", &url]);
+                                    if !api_key.is_empty() {
+                                        if fmt == "anthropic" {
+                                            cmd.args(["-H", &format!("x-api-key: {api_key}"), "-H", "anthropic-version: 2023-06-01"]);
+                                        } else {
+                                            cmd.args(["-H", &format!("Authorization: Bearer {api_key}")]);
+                                        }
+                                    }
+                                    let res = match cmd.output() {
+                                        Ok(out) if out.status.success() => {
+                                            let body = String::from_utf8_lossy(&out.stdout);
+                                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                                                let mut ids = Vec::new();
+                                                if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
+                                                    for item in arr {
+                                                        if let Some(id) = item.get("id").and_then(|s| s.as_str()) {
+                                                            ids.push(id.to_string());
+                                                        }
+                                                    }
+                                                } else if let Some(arr) = v.get("models").and_then(|d| d.as_array()) {
+                                                    for item in arr {
+                                                        if let Some(id) = item.get("name").or_else(|| item.get("id")).and_then(|s| s.as_str()) {
+                                                            ids.push(id.trim_start_matches("models/").to_string());
+                                                        }
+                                                    }
+                                                }
+                                                if ids.is_empty() {
+                                                    Err("No models found in response.".to_string())
+                                                } else {
+                                                    ids.sort();
+                                                    Ok(ids)
+                                                }
+                                            } else {
+                                                Err("Invalid JSON response from /models".to_string())
+                                            }
+                                        }
+                                        Ok(out) => Err(format!("HTTP/curl error: {}", String::from_utf8_lossy(&out.stderr))),
+                                        Err(e) => Err(format!("Failed to run curl.exe: {e}")),
+                                    };
+                                    let _ = tx.send(res);
+                                });
+                            }
+                            if !self.detected_models.is_empty() {
+                                if ui.small_button("Select All").clicked() {
+                                    for (_, c) in &mut self.detected_models {
+                                        *c = true;
+                                    }
+                                }
+                                if ui.small_button("None").clicked() {
+                                    for (_, c) in &mut self.detected_models {
+                                        *c = false;
+                                    }
+                                }
+                            }
+                        });
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new("Required for external API providers.")
@@ -3463,6 +3893,24 @@ impl EditorSettings {
             let endpoint = self.draft_endpoint.trim().to_string();
             let api_key = self.draft_api_key.trim().to_string();
             let api_format = self.draft_api_format.clone();
+            for (id, checked) in &self.detected_models {
+                if *checked && !self.draft_models.iter().any(|m| m.id == *id) {
+                    let (reasoning, images) = if api_format == "opencode" {
+                        Self::OPENCODE_FREE_MODELS
+                            .iter()
+                            .find(|(mid, _, _, _)| *mid == id.as_str())
+                            .map(|(_, _, r, im)| (*r, *im))
+                            .unwrap_or((self.draft_reasoning, self.draft_images))
+                    } else {
+                        (self.draft_reasoning, self.draft_images)
+                    };
+                    self.draft_models.push(StagedModel {
+                        id: id.clone(),
+                        reasoning,
+                        images,
+                    });
+                }
+            }
             let typed_model = self.draft_model_input.trim().to_string();
             if !typed_model.is_empty() {
                 self.draft_models.push(StagedModel {
@@ -3739,7 +4187,7 @@ fn draw_modal_input(
     width: f32,
     password: bool,
     accent: Color32,
-) {
+) -> egui::Response {
     let fid = Id::new(id_salt);
     let has_focus = ui.memory(|m| m.has_focus(fid));
     let (fr, _) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::hover());
@@ -3773,7 +4221,7 @@ fn draw_modal_input(
             .password(password)
             .hint_text(hint)
             .frame(false),
-    );
+    )
 }
 
 fn draw_theme_preview_card(

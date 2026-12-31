@@ -207,6 +207,84 @@ impl Default for GitState {
     }
 }
 
+#[derive(Clone, Debug)]
+struct EditAnimFrame {
+    active_line: usize,
+    delay_ms: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EditAnimPhase {
+    StartBeat,
+    Sweeping,
+    EndBeat,
+}
+
+struct EditPreviewAnim {
+    tab_path: PathBuf,
+    frames: Vec<EditAnimFrame>,
+    frame_idx: usize,
+    phase: EditAnimPhase,
+    timer: Instant,
+    active_line: usize,
+    first_changed_line: usize,
+}
+
+fn build_edit_preview_animation(old: &str, new: &str) -> (Vec<EditAnimFrame>, usize) {
+    let old_lines: Vec<&str> = old.split('\n').collect();
+    let new_lines: Vec<&str> = new.split('\n').collect();
+    let total = new_lines.len();
+    if total == 0 || total > 3_000 {
+        let first = old_lines
+            .iter()
+            .zip(new_lines.iter())
+            .position(|(a, b)| a != b)
+            .unwrap_or_else(|| old_lines.len().min(new_lines.len()));
+        return (Vec::new(), first);
+    }
+
+    let mut first_changed = None;
+    let mut changed = vec![false; total];
+    for i in 0..total {
+        let is_diff = old_lines.get(i).copied() != Some(new_lines[i]);
+        changed[i] = is_diff;
+        if is_diff && first_changed.is_none() {
+            first_changed = Some(i);
+        }
+    }
+    let first_changed_line = first_changed.unwrap_or(0);
+    if first_changed.is_none() && old_lines.len() == new_lines.len() {
+        return (Vec::new(), 0);
+    }
+
+    let mut frames = Vec::new();
+    let mut i = 0;
+    while i < total {
+        if changed[i] {
+            frames.push(EditAnimFrame {
+                active_line: i,
+                delay_ms: 28,
+            });
+            i += 1;
+        } else {
+            // Zip through unchanged spans
+            let start = i;
+            while i < total && !changed[i] {
+                i += 1;
+            }
+            let mut pos = start;
+            while pos < i {
+                frames.push(EditAnimFrame {
+                    active_line: pos,
+                    delay_ms: 16,
+                });
+                pos += 8;
+            }
+        }
+    }
+    (frames, first_changed_line)
+}
+
 pub struct EditorApp {
     sidebar_open: bool,
     active_tab: ActivityTab,
@@ -220,8 +298,6 @@ pub struct EditorApp {
     pending_action: Option<PendingAction>,
     pending_focus: bool,
     input_name: String,
-    outline_open: bool,
-    timeline_open: bool,
     auto_save: bool,
     python_mgr: PythonManager,
     terminal: TerminalState,
@@ -245,6 +321,8 @@ pub struct EditorApp {
     quick_open_idx: usize,
     project_files_cache: Vec<PathBuf>,
     project_files_root: Option<PathBuf>,
+    project_files_rx: Option<Receiver<(PathBuf, Vec<PathBuf>, bool)>>,
+    project_files_scanning: bool,
     split_tab_idx: Option<usize>,
     split_ratio: f32,
     web_preview_open: bool,
@@ -297,6 +375,9 @@ pub struct EditorApp {
     ai_inline_orig_content: String,
     coder_pty: super::coder_pty::CoderPty,
     agent: super::agent::AgentPanelState,
+    edit_anim: Option<EditPreviewAnim>,
+    review_mgr: super::review::ReviewManager,
+    last_ai_undo_tab: Option<PathBuf>,
 }
 
 impl Default for EditorApp {
@@ -314,8 +395,6 @@ impl Default for EditorApp {
             pending_action: None,
             pending_focus: false,
             input_name: String::new(),
-            outline_open: false,
-            timeline_open: false,
             auto_save: true,
             python_mgr: PythonManager::default(),
             terminal: TerminalState::default(),
@@ -339,6 +418,8 @@ impl Default for EditorApp {
             quick_open_idx: 0,
             project_files_cache: Vec::new(),
             project_files_root: None,
+            project_files_rx: None,
+            project_files_scanning: false,
             split_tab_idx: None,
             split_ratio: 0.5,
             web_preview_open: false,
@@ -370,7 +451,7 @@ impl Default for EditorApp {
             problems_filter: String::new(),
             right_tabs: vec![DockTab::Console, DockTab::Terminal, DockTab::Agent],
             right_active_tab: DockTab::Console,
-            bottom_tabs: vec![DockTab::Problems],
+            bottom_tabs: vec![DockTab::Problems, DockTab::Terminal],
             bottom_active_tab: DockTab::Problems,
             dragging_dock_tab: None,
             right_panel_rect: Rect::NOTHING,
@@ -391,6 +472,9 @@ impl Default for EditorApp {
             ai_inline_orig_content: String::new(),
             coder_pty: super::coder_pty::CoderPty::default(),
             agent: super::agent::AgentPanelState::default(),
+            edit_anim: None,
+            review_mgr: super::review::ReviewManager::default(),
+            last_ai_undo_tab: None,
         }
     }
 }
@@ -1014,40 +1098,71 @@ fn backup_path_for(path: &Path) -> Option<PathBuf> {
     Some(dir.join(format!("{hash:016x}.bak")))
 }
 
-fn collect_project_files(root: &Path, show_hidden: bool) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if files.len() >= 2500 {
-            break;
-        }
-        let Ok(rd) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in rd.flatten() {
-            let p = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            if p.is_dir() {
-                if matches!(
-                    name.as_str(),
-                    ".git" | "target" | "node_modules" | "__pycache__" | ".venv" | "venv" | "dist"
-                ) {
-                    continue;
-                }
+fn spawn_project_files_scan(
+    ctx: &egui::Context,
+    root: PathBuf,
+    show_hidden: bool,
+) -> Receiver<(PathBuf, Vec<PathBuf>, bool)> {
+    let (tx, rx) = mpsc::channel();
+    let ctx_bg = ctx.clone();
+    std::thread::spawn(move || {
+        let mut batch = Vec::with_capacity(256);
+        let mut total = 0usize;
+        let max_files = 10_000usize;
+        let mut stack = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            if total >= max_files {
+                break;
+            }
+            let Ok(rd) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in rd.flatten() {
+                let ft = match entry.file_type() {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                };
+                let name_os = entry.file_name();
+                let name = name_os.to_string_lossy();
                 if !show_hidden && name.starts_with('.') {
                     continue;
                 }
-                stack.push(p);
-            } else {
-                if !show_hidden && name.starts_with('.') {
-                    continue;
+                if ft.is_dir() {
+                    if matches!(
+                        name.as_ref(),
+                        ".git"
+                            | "target"
+                            | "node_modules"
+                            | "__pycache__"
+                            | ".venv"
+                            | "venv"
+                            | "dist"
+                            | ".next"
+                            | "build"
+                    ) {
+                        continue;
+                    }
+                    stack.push(entry.path());
+                } else if ft.is_file() {
+                    batch.push(entry.path());
+                    total += 1;
+                    if batch.len() >= 250 {
+                        let send_batch = std::mem::take(&mut batch);
+                        if tx.send((root.clone(), send_batch, false)).is_err() {
+                            return;
+                        }
+                        ctx_bg.request_repaint();
+                    }
+                    if total >= max_files {
+                        break;
+                    }
                 }
-                files.push(p);
             }
         }
-    }
-    files.sort();
-    files
+        let _ = tx.send((root, batch, true));
+        ctx_bg.request_repaint();
+    });
+    rx
 }
 
 fn draw_single_border_line(painter: &egui::Painter, p1: Pos2, p2: Pos2, color: Color32) {
@@ -1109,6 +1224,13 @@ fn apply_win11_rounded_corners() -> bool {
 impl EditorApp {
     fn show_toast(&mut self, msg: impl Into<String>) {
         self.toast_msg = Some((msg.into(), Instant::now()));
+    }
+
+    /// Close every side panel (sidebar, right dock/terminal panel, bottom problems panel).
+    fn close_sidepanels(&mut self) {
+        self.sidebar_open = false;
+        self.terminal.open = false;
+        self.problems_panel_open = false;
     }
 
     fn ensure_dir_loaded(&mut self, dir: &Path) {
@@ -1625,7 +1747,7 @@ impl EditorApp {
                 if tab.diag_pending {
                     let ready = tab
                         .last_edit
-                        .map(|t| t.elapsed().as_millis() >= 400)
+                        .map(|t| t.elapsed().as_millis() >= 300)
                         .unwrap_or(true);
                     if ready {
                         tab.diag_pending = false;
@@ -1720,6 +1842,29 @@ impl EditorApp {
             }
         }
 
+        if let Some(rx) = &self.project_files_rx {
+            let mut finished = false;
+            let mut got_any = false;
+            while let Ok((scan_root, mut batch, is_done)) = rx.try_recv() {
+                if self.root_folder.as_ref() == Some(&scan_root) {
+                    if !batch.is_empty() {
+                        self.project_files_cache.append(&mut batch);
+                        got_any = true;
+                    }
+                    self.project_files_root = Some(scan_root);
+                }
+                if is_done {
+                    finished = true;
+                }
+            }
+            if finished {
+                self.project_files_rx = None;
+                self.project_files_scanning = false;
+                self.project_files_cache.sort();
+            } else if got_any {
+                ctx.request_repaint();
+            }
+        }
         if let Some(rx) = &self.git_base_rx {
             if let Ok((p, base)) = rx.try_recv() {
                 if let Some(tab) = self.open_tabs.iter_mut().find(|t| t.path == p) {
@@ -1763,6 +1908,7 @@ impl EditorApp {
                 if self.settings.auto_save {
                     if let Some(last) = tab.last_edit {
                         if last.elapsed().as_millis() as u64 >= self.settings.auto_save_delay_ms
+                            && !self.review_mgr.has_active_review(&tab.path)
                             && fs::write(&tab.path, &tab.content).is_ok()
                         {
                             tab.dirty = false;
@@ -1924,7 +2070,12 @@ impl EditorApp {
         }
         if let Some(idx) = self.active_tab_idx {
             if let Some(tab) = self.open_tabs.get_mut(idx) {
-                if fs::write(&tab.path, &tab.content).is_ok() {
+                let to_write = if let Some(r) = self.review_mgr.get(&tab.path) {
+                    r.materialized_disk_content()
+                } else {
+                    tab.content.clone()
+                };
+                if fs::write(&tab.path, &to_write).is_ok() {
                     tab.dirty = false;
                     tab.last_edit = None;
                     tab.disk_conflict = false;
@@ -1940,7 +2091,12 @@ impl EditorApp {
 
     fn save_all_tabs(&mut self) {
         for tab in &mut self.open_tabs {
-            if tab.dirty && fs::write(&tab.path, &tab.content).is_ok() {
+            let to_write = if let Some(r) = self.review_mgr.get(&tab.path) {
+                r.materialized_disk_content()
+            } else {
+                tab.content.clone()
+            };
+            if tab.dirty && fs::write(&tab.path, &to_write).is_ok() {
                 tab.dirty = false;
                 tab.last_edit = None;
                 tab.disk_conflict = false;
@@ -1958,7 +2114,13 @@ impl EditorApp {
             self.expanded_dirs.clear();
             self.dir_cache.clear();
             self.project_files_cache.clear();
-            self.project_files_root = None;
+            self.project_files_root = Some(folder.clone());
+            self.project_files_scanning = true;
+            self.project_files_rx = Some(spawn_project_files_scan(
+                ctx,
+                folder.clone(),
+                self.settings.show_hidden_files,
+            ));
             self.expanded_dirs.insert(folder.clone());
             self.invalidate_dir(&folder);
             self.selected_path = Some(folder.clone());
@@ -2008,7 +2170,7 @@ impl EditorApp {
         if idx >= self.open_tabs.len() {
             return;
         }
-        if self.auto_save && self.open_tabs[idx].dirty {
+        if self.auto_save && self.open_tabs[idx].dirty && !self.review_mgr.has_active_review(&self.open_tabs[idx].path) {
             let _ = fs::write(&self.open_tabs[idx].path, &self.open_tabs[idx].content);
         }
         let removed_path = self.open_tabs[idx].path.clone();
@@ -2330,7 +2492,9 @@ impl EditorApp {
             }
         }
         if ctrl_b {
-            self.sidebar_open = !self.sidebar_open;
+            if !self.settings_open {
+                self.sidebar_open = !self.sidebar_open;
+            }
         }
         if ctrl_shift_p {
             self.palette_open = !self.palette_open;
@@ -2400,7 +2564,9 @@ impl EditorApp {
             self.python_mgr.show_create_modal = true;
         }
         if ctrl_grave {
-            self.terminal.open = !self.terminal.open;
+            if !self.settings_open {
+                self.terminal.open = !self.terminal.open;
+            }
         }
         if ctrl_shift_f {
             self.sidebar_open = true;
@@ -2417,6 +2583,7 @@ impl EditorApp {
             self.settings_open = !self.settings_open;
             if self.settings_open {
                 self.diff_view = None;
+                self.close_sidepanels();
             }
         }
         if ctrl_plus {
@@ -2900,7 +3067,9 @@ impl EditorApp {
                             }
                         }
                         if bp_resp.on_hover_text("Toggle Problems Panel").clicked() {
-                            self.problems_panel_open = !self.problems_panel_open;
+                            if !self.settings_open {
+                                self.problems_panel_open = !self.problems_panel_open;
+                            }
                         }
 
                         ui.add_space(6.0);
@@ -2923,7 +3092,9 @@ impl EditorApp {
                             },
                         );
                         if sb_resp.on_hover_text("Toggle Sidebar (Ctrl+B)").clicked() {
-                            self.sidebar_open = !self.sidebar_open;
+                            if !self.settings_open {
+                                self.sidebar_open = !self.sidebar_open;
+                            }
                         }
                     });
                 });
@@ -3000,13 +3171,15 @@ impl EditorApp {
                         }
 
                         if resp.on_hover_text(tooltip).clicked() {
-                            if self.active_tab == tab {
-                                self.sidebar_open = !self.sidebar_open;
-                            } else {
-                                self.active_tab = tab;
-                                self.sidebar_open = true;
-                                if tab == ActivityTab::SourceControl {
-                                    self.refresh_git(ctx);
+                            if !self.settings_open {
+                                if self.active_tab == tab {
+                                    self.sidebar_open = !self.sidebar_open;
+                                } else {
+                                    self.active_tab = tab;
+                                    self.sidebar_open = true;
+                                    if tab == ActivityTab::SourceControl {
+                                        self.refresh_git(ctx);
+                                    }
                                 }
                             }
                         }
@@ -3026,6 +3199,7 @@ impl EditorApp {
                             self.settings_open = !self.settings_open;
                             if self.settings_open {
                                 self.diff_view = None;
+                                self.close_sidepanels();
                             }
                         }
                     });
@@ -6349,6 +6523,7 @@ impl EditorApp {
                 font_size,
                 accent,
                 ai_config: &mut self.settings.ai_config,
+                block_badges: &self.review_mgr.block_badges,
             };
             self.agent.draw(ctx, ui, &mut ac);
         }
@@ -6362,13 +6537,33 @@ impl EditorApp {
                 super::agent::AgentAction::ReloadFile(p) => {
                     if let Ok(content) = fs::read_to_string(&p) {
                         let norm = content.replace("\r\n", "\n");
+                        let old_content = self
+                            .open_tabs
+                            .iter()
+                            .find(|t| t.path == p)
+                            .map(|t| t.content.clone())
+                            .unwrap_or_default();
                         if let Some(tab) = self.open_tabs.iter_mut().find(|t| t.path == p) {
-                            tab.content = norm;
+                            tab.content = norm.clone();
                             tab.dirty = false;
                             tab.cached_line_count = tab.content.split('\n').count().max(1);
                             tab.disk_mtime = fs::metadata(&p).and_then(|m| m.modified()).ok();
                             tab.disk_conflict = false;
                             tab.recompute_git_diffs();
+                        }
+                        let (frames, first_changed_line) =
+                            build_edit_preview_animation(&old_content, &norm);
+                        if !frames.is_empty() {
+                            self.edit_anim = Some(EditPreviewAnim {
+                                tab_path: p.clone(),
+                                frames,
+                                frame_idx: 0,
+                                phase: EditAnimPhase::StartBeat,
+                                timer: Instant::now(),
+                                active_line: 0,
+                                first_changed_line,
+                            });
+                            ctx.request_repaint();
                         }
                     } else if let Some(pos) = self.open_tabs.iter().position(|t| t.path == p) {
                         self.open_tabs.remove(pos);
@@ -6380,22 +6575,31 @@ impl EditorApp {
                     }
                     self.dir_cache.clear();
                 }
-                super::agent::AgentAction::ApplyCode(code) => {
-                    if let Some(idx) = self.active_tab_idx {
-                        if let Some(tab) = self.open_tabs.get_mut(idx) {
-                            if !tab.content.is_empty() && !tab.content.ends_with('\n') {
-                                tab.content.push('\n');
-                            }
-                            tab.content.push_str(&code);
-                            tab.content.push('\n');
-                            tab.dirty = true;
-                            tab.last_edit = Some(Instant::now());
-                            tab.cached_line_count = tab.content.split('\n').count().max(1);
-                            tab.recompute_git_diffs();
-                            self.show_toast("Applied code snippet to active file");
+                super::agent::AgentAction::ProposeEdit {
+                    path,
+                    proposed,
+                    is_full_file,
+                    block_id,
+                    label,
+                    snapshot_mtime,
+                } => {
+                    self.propose_ai_edit(
+                        ctx,
+                        path,
+                        proposed,
+                        is_full_file,
+                        block_id,
+                        label,
+                        snapshot_mtime,
+                    );
+                }
+                super::agent::AgentAction::JumpToReview(path) => {
+                    self.load_file(&path);
+                    if let Some(r) = self.review_mgr.get_mut(&path) {
+                        if let Some(first) = r.chunks.iter().position(|c| !c.is_resolved()) {
+                            r.active_chunk_idx = first;
+                            r.anim_scroll_target_line = Some(r.chunks[first].anchor_line);
                         }
-                    } else {
-                        self.show_toast("Open a file to apply code snippet");
                     }
                 }
                 super::agent::AgentAction::Notify(msg) => {
@@ -6698,6 +6902,7 @@ impl EditorApp {
     fn draw_problems_body(&mut self, ui: &mut egui::Ui) {
         let q = self.problems_filter.trim().to_lowercase();
         let mut jump_target: Option<(PathBuf, usize)> = None;
+        let mut solve_target: Option<super::diagnostics::Diagnostic> = None;
         let diags = self.diagnostics.items.clone();
         Frame::none()
             .inner_margin(Margin::symmetric(12.0, 8.0))
@@ -6774,6 +6979,12 @@ impl EditorApp {
                                 if resp.clicked() {
                                     jump_target = Some((d.path.clone(), d.line));
                                 }
+                                resp.context_menu(|ui| {
+                                    if ui.button("Solve with AI").clicked() {
+                                        solve_target = Some(d.clone());
+                                        ui.close_menu();
+                                    }
+                                });
                             }
                         }
                     });
@@ -6781,6 +6992,19 @@ impl EditorApp {
         if let Some((p, ln)) = jump_target {
             self.load_file(&p);
             self.pending_jump_line = Some(ln);
+        }
+        if let Some(d) = solve_target {
+            let kind = match d.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+            };
+            self.agent.draft = format!(
+                "Fix this {kind} in `{}` at line {}: {}",
+                d.path.display(),
+                d.line,
+                d.message
+            );
+            self.focus_dock_tab(DockTab::Agent);
         }
     }
 
@@ -7712,6 +7936,44 @@ impl EditorApp {
                                         );
                                     });
                                 }
+                                let is_buildable = !is_py
+                                    && !is_bat
+                                    && tab
+                                        .path
+                                        .extension()
+                                        .and_then(|e| e.to_str())
+                                        .map(|e| {
+                                            matches!(
+                                                e.to_ascii_lowercase().as_str(),
+                                                "c" | "cpp" | "cc" | "cxx" | "rs" | "go" | "java" | "js" | "mjs" | "ts"
+                                            )
+                                        })
+                                        .unwrap_or(false);
+                                if is_buildable && show_run {
+                                    let r = Self::toolbar_icon_btn(
+                                        ui,
+                                        "Build & Run File in Terminal",
+                                        false,
+                                        icons::draw_play_icon,
+                                    );
+                                    if r.clicked() {
+                                        ctx.data_mut(|d| {
+                                            d.insert_temp(Id::new("trigger_build_run"), true)
+                                        });
+                                    }
+                                    r.context_menu(|ui| {
+                                        draw_tb_menu(
+                                            ui,
+                                            &mut show_split,
+                                            &mut show_md_edit,
+                                            &mut show_md_split,
+                                            &mut show_md_prev,
+                                            &mut show_run,
+                                            &mut show_debug,
+                                            &mut btn_changed,
+                                        );
+                                    });
+                                }
                                 if is_py {
                                     if show_run {
                                         let r = Self::toolbar_icon_btn(
@@ -7922,6 +8184,11 @@ impl EditorApp {
                 {
                     ctx.data_mut(|d| d.remove::<bool>(Id::new("trigger_run_bat")));
                     self.run_active_bat_file(ctx);
+                } else if ctx
+                    .data(|d| d.get_temp::<bool>(Id::new("trigger_build_run")).unwrap_or(false))
+                {
+                    ctx.data_mut(|d| d.remove::<bool>(Id::new("trigger_build_run")));
+                    self.run_active_compiled_file(ctx);
                 } else if ctx.data(|d| d.get_temp::<bool>(Id::new("trigger_debug_py")).unwrap_or(false)) {
                     ctx.data_mut(|d| d.remove::<bool>(Id::new("trigger_debug_py")));
                     self.terminal_width = self.terminal_width.max(420.0);
@@ -8164,7 +8431,43 @@ impl EditorApp {
                     Pos2::new((body_rect.right() - 2.0).max(code_area_rect.right()), body_rect.bottom()),
                 );
 
-                let scroll_metrics = ui.allocate_new_ui(
+                let mut review_ui_actions = Vec::new();
+                let cur_review_path = tab.path.clone();
+                let scroll_metrics = if let Some(mut rev_clone) = self
+                    .review_mgr
+                    .reviews
+                    .iter()
+                    .find(|r| r.path == cur_review_path && r.phase != super::review::ReviewPhase::Resolved)
+                    .cloned()
+                {
+                    let acts = ui.allocate_new_ui(
+                        egui::UiBuilder::new().max_rect(code_area_rect),
+                        |ui| {
+                            ui.set_clip_rect(code_area_rect);
+                            let a = super::review_ui::draw_editor_review(
+                                ui,
+                                &mut rev_clone,
+                                &self.review_mgr,
+                                code_area_rect,
+                                gutter_w,
+                                line_height,
+                                font_size,
+                                show_ln,
+                                self.settings.diff_highlight_intensity,
+                                self.settings.accent_color(),
+                            );
+                            a
+                        },
+                    ).inner;
+                    if let Some(target) = self.review_mgr.reviews.iter_mut().find(|r| r.path == cur_review_path && r.phase != super::review::ReviewPhase::Resolved) {
+                        target.anim_user_scrolled = rev_clone.anim_user_scrolled;
+                        target.anim_scroll_target_line = rev_clone.anim_scroll_target_line;
+                        target.active_chunk_idx = rev_clone.active_chunk_idx;
+                    }
+                    review_ui_actions = acts;
+                    (0.0_f32, code_area_rect.height(), code_area_rect.height(), false, false, false)
+                } else {
+                ui.allocate_new_ui(
                     egui::UiBuilder::new().max_rect(code_area_rect),
                     |ui| {
                         ui.set_clip_rect(code_area_rect);
@@ -8740,6 +9043,30 @@ impl EditorApp {
                                 .min(tab.cached_line_count);
                             for ln in first_vis..last_vis {
                                 let line_no = ln + 1;
+                                // Cline-style activeLine & fadedOverlay sweep decorations
+                                if let Some(anim) = &self.edit_anim {
+                                    if anim.tab_path == tab.path {
+                                        let line_top = start_pos.y + galley_dy + ln as f32 * line_height;
+                                        let line_rect = Rect::from_min_size(
+                                            Pos2::new(gutter_rect.right(), line_top),
+                                            Vec2::new((code_area_rect.right() - gutter_rect.right()).max(100.0), line_height),
+                                        );
+                                        if ln == anim.active_line {
+                                            ui.painter().rect(
+                                                line_rect,
+                                                Rounding::ZERO,
+                                                Color32::from_rgba_unmultiplied(255, 255, 0, 48),
+                                                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 0, 128)),
+                                            );
+                                        } else if ln > anim.active_line {
+                                            ui.painter().rect_filled(
+                                                line_rect,
+                                                Rounding::ZERO,
+                                                Color32::from_rgba_unmultiplied(255, 255, 0, 18),
+                                            );
+                                        }
+                                    }
+                                }
                                 // Center line numbers, breakpoint dots, and diagnostic dots on the actual glyph band.
                                 let y = start_pos.y
                                     + galley_dy
@@ -9164,7 +9491,7 @@ impl EditorApp {
                                             let already_complete = rest_of_line.contains(&format!("{w}("))
                                                 && rest_of_line.contains(')');
                                             if !already_complete {
-                                                if let Some(doc) = syntax::hover_doc(&w, &tab.content) {
+                                                if let Some(doc) = syntax::hover_doc_for(&tab.path, &w, &tab.content) {
                                                     let (sig, desc) = doc.split_once('\n').unwrap_or((&doc, ""));
                                                     egui::show_tooltip(
                                                         ctx,
@@ -9586,44 +9913,53 @@ impl EditorApp {
                                 tab.cursor_line = ln;
                                 tab.cursor_col = col;
 
-                                // Floating Python Autocomplete Bar
+                                // Floating File-Type-Aware Autocomplete Bar (all languages)
                                 if output.response.has_focus() && !ac_esc_pressed {
                                     let prefix_start = before
-                                        .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                                        .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
                                         .map(|i| i + 1)
                                         .unwrap_or(0);
+                                    // Keep `-` only inside CSS/HTML/Lisp-like files
+                                    let active_lang = syntax::detect_language(&tab.path);
+                                    let allow_dash = matches!(
+                                        active_lang,
+                                        syntax::Language::Css | syntax::Language::HtmlXml | syntax::Language::Clojure
+                                    );
+                                    let prefix_start = if allow_dash {
+                                        prefix_start
+                                    } else {
+                                        before
+                                            .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                                            .map(|i| i + 1)
+                                            .unwrap_or(0)
+                                    };
                                     let prefix = &before[prefix_start..];
                                     let after_dot = prefix_start > 0
                                         && before.as_bytes()[prefix_start - 1] == b'.';
+                                    let after_double_colon = prefix_start >= 2
+                                        && before.as_bytes()[prefix_start - 1] == b':'
+                                        && before.as_bytes()[prefix_start - 2] == b':';
+                                    let after_arrow = prefix_start >= 2
+                                        && before.as_bytes()[prefix_start - 1] == b'>'
+                                        && before.as_bytes()[prefix_start - 2] == b'-';
+                                    let after_hash = prefix_start > 0
+                                        && before.as_bytes()[prefix_start - 1] == b'#';
+                                    let after_at = prefix_start > 0
+                                        && before.as_bytes()[prefix_start - 1] == b'@';
+                                    let after_lt = prefix_start > 0
+                                        && before.as_bytes()[prefix_start - 1] == b'<';
 
-                                    let mut suggestions: Vec<(String, &'static str)> = Vec::new();
-                                    if after_dot {
-                                        for &m in syntax::PYTHON_METHODS {
-                                            if (prefix.is_empty() || m.starts_with(prefix))
-                                                && m != prefix
-                                            {
-                                                suggestions.push((m.to_string(), "method"));
-                                            }
-                                        }
-                                    } else if !prefix.is_empty() {
-                                        for &k in syntax::PYTHON_KEYWORDS {
-                                            if k.starts_with(prefix) && k != prefix {
-                                                suggestions.push((k.to_string(), "kw"));
-                                            }
-                                        }
-                                        for &b in syntax::PYTHON_BUILTINS {
-                                            if b.starts_with(prefix) && b != prefix {
-                                                suggestions.push((b.to_string(), "fn"));
-                                            }
-                                        }
-                                        for v in syntax::collect_identifiers(
-                                            &tab.content,
-                                            prefix,
-                                            true,
-                                        ) {
-                                            suggestions.push((v, "var"));
-                                        }
-                                    }
+                                    let mut suggestions = syntax::suggest_completions_for(
+                                        &tab.path,
+                                        &tab.content,
+                                        prefix,
+                                        after_dot,
+                                        after_double_colon,
+                                        after_arrow,
+                                        after_hash,
+                                        after_at,
+                                        after_lt,
+                                    );
 
                                     if !suggestions.is_empty() {
                                         ac_now_open = true;
@@ -9666,7 +10002,7 @@ impl EditorApp {
                                                     })
                                                     .inner_margin(Margin::same(3.0))
                                                     .show(ui, |ui| {
-                                                        ui.set_min_width(240.0);
+                                                        ui.set_min_width(280.0);
                                                         ui.spacing_mut().item_spacing =
                                                             Vec2::new(0.0, 1.0);
                                                         for (idx, (word, kind)) in
@@ -9675,7 +10011,7 @@ impl EditorApp {
                                                             let sel = idx == self.ac_index;
                                                             let (rr, rr_resp) = ui
                                                                 .allocate_exact_size(
-                                                                    Vec2::new(240.0, 22.0),
+                                                                    Vec2::new(280.0, 22.0),
                                                                     Sense::click(),
                                                                 );
                                                             if sel {
@@ -9713,18 +10049,16 @@ impl EditorApp {
                                                                     theme::TEXT_PRIMARY
                                                                 },
                                                             );
-                                                            if sel {
-                                                                ui.painter().text(
-                                                                    Pos2::new(
-                                                                        rr.right() - 8.0,
-                                                                        rr.center().y,
-                                                                    ),
-                                                                    Align2::RIGHT_CENTER,
-                                                                    "Tab",
-                                                                    FontId::proportional(10.0),
-                                                                    theme::TEXT_DIM,
-                                                                );
-                                                            }
+                                                            ui.painter().text(
+                                                                Pos2::new(
+                                                                    rr.right() - 8.0,
+                                                                    rr.center().y,
+                                                                ),
+                                                                Align2::RIGHT_CENTER,
+                                                                if sel { "Tab" } else { *kind },
+                                                                FontId::proportional(9.8),
+                                                                theme::TEXT_DIM,
+                                                            );
                                                             if rr_resp.clicked()
                                                                 || (rr_resp.hovered()
                                                                     && ctx.input(|i| {
@@ -9739,10 +10073,31 @@ impl EditorApp {
                                             });
 
                                         if let Some((word, kind)) = chosen {
+                                            let replace_start = if (after_hash && word.starts_with('#'))
+                                                || (after_at && word.starts_with('@'))
+                                            {
+                                                prefix_start.saturating_sub(1)
+                                            } else {
+                                                prefix_start
+                                            };
                                             let next_is_paren =
                                                 tab.content[byte_idx..].starts_with('(');
-                                            let add_parens =
-                                                (kind == "method" || kind == "fn") && !next_is_paren;
+                                            let add_parens = (kind == "method" || kind == "fn")
+                                                && !word.ends_with('!')
+                                                && !word.contains(' ')
+                                                && !word.starts_with('#')
+                                                && !word.starts_with('@')
+                                                && !next_is_paren
+                                                && !matches!(
+                                                    active_lang,
+                                                    syntax::Language::Haskell
+                                                        | syntax::Language::OCaml
+                                                        | syntax::Language::FSharp
+                                                        | syntax::Language::Shell
+                                                        | syntax::Language::Batch
+                                                        | syntax::Language::PowerShell
+                                                        | syntax::Language::Assembly
+                                                );
                                             let insert_text = if add_parens {
                                                 format!("{word}()")
                                             } else {
@@ -9756,7 +10111,7 @@ impl EditorApp {
                                             let mut new_content = String::with_capacity(
                                                 tab.content.len() + insert_text.len(),
                                             );
-                                            new_content.push_str(&tab.content[..prefix_start]);
+                                            new_content.push_str(&tab.content[..replace_start]);
                                             new_content.push_str(&insert_text);
                                             new_content.push_str(&tab.content[byte_idx..]);
                                             tab.content = new_content;
@@ -9765,7 +10120,7 @@ impl EditorApp {
                                             tab.cached_line_count =
                                                 tab.content.split('\n').count().max(1);
                                             let new_char_idx =
-                                                tab.content[..prefix_start + cursor_offset]
+                                                tab.content[..replace_start + cursor_offset]
                                                     .chars()
                                                     .count();
                                             let c = egui::text::CCursor::new(new_char_idx);
@@ -9794,7 +10149,8 @@ impl EditorApp {
                         )
                     },
                 )
-                .inner;
+                .inner
+                };
 
                 // Right-side Minimap column (docked beside editor, no vertical separator,
                 // renders real miniature syntax-highlighted code and scrolls by chunk without
@@ -9981,6 +10337,9 @@ impl EditorApp {
                     });
                 }
 
+                if !review_ui_actions.is_empty() {
+                    self.handle_review_ui_actions(ctx, review_ui_actions);
+                }
                 if ai_accept_inline {
                     self.ai_inline_open = false;
                     self.ai_inline_loading = false;
@@ -10583,6 +10942,7 @@ impl EditorApp {
                 "settings" => {
                     self.settings_open = true;
                     self.diff_view = None;
+                    self.close_sidepanels();
                 }
                 _ => {}
             }
@@ -10615,15 +10975,20 @@ impl EditorApp {
             .trim()
             .to_string();
 
-        // Populate file list cache when needed
+        // Populate file list cache asynchronously in background (never block UI thread)
         if !symbol_mode {
             if let Some(root) = self.root_folder.clone() {
                 if self.project_files_root.as_ref() != Some(&root)
-                    || self.project_files_cache.is_empty()
+                    || (self.project_files_cache.is_empty() && !self.project_files_scanning)
                 {
-                    self.project_files_cache =
-                        collect_project_files(&root, self.settings.show_hidden_files);
-                    self.project_files_root = Some(root);
+                    self.project_files_cache.clear();
+                    self.project_files_root = Some(root.clone());
+                    self.project_files_scanning = true;
+                    self.project_files_rx = Some(spawn_project_files_scan(
+                        ctx,
+                        root,
+                        self.settings.show_hidden_files,
+                    ));
                 }
             }
         }
@@ -11201,9 +11566,20 @@ impl eframe::App for EditorApp {
         self.handle_global_shortcuts(ctx);
         self.handle_window_resize_edges(ctx);
 
+        // While Settings is open, every side panel stays closed and cannot be opened.
+        if self.settings_open {
+            self.close_sidepanels();
+        }
+
         self.draw_title_bar(ctx);
         self.draw_status_bar(ctx);
         self.draw_activity_bar(ctx);
+
+        // While Settings is open, every side panel stays closed and cannot be opened.
+        if self.settings_open {
+            self.close_sidepanels();
+        }
+
         self.draw_sidebar(ctx);
         self.draw_terminal_panel(ctx);
         self.draw_problems_panel(ctx);
@@ -11218,14 +11594,30 @@ impl eframe::App for EditorApp {
             match rx.try_recv() {
                 Ok(Ok(code)) => {
                     self.ai_inline_loading = false;
-                    if let Some(idx) = self.active_tab_idx {
+                    self.ai_inline_open = false;
+                    self.ai_inline_review = false;
+                    self.ai_inline_pending_text = None;
+                    if let (Some(idx), Some((lo, hi))) = (self.active_tab_idx, self.ai_inline_range) {
                         if let Some(tab) = self.open_tabs.get(idx) {
-                            self.ai_inline_orig_content = tab.content.clone();
+                            let path = tab.path.clone();
+                            let base = tab.content.clone();
+                            let b_lo = base.char_indices().nth(lo).map(|(b, _)| b).unwrap_or(base.len());
+                            let b_hi = base.char_indices().nth(hi).map(|(b, _)| b).unwrap_or(base.len());
+                            let mut proposed = String::with_capacity(base.len() + code.len());
+                            proposed.push_str(&base[..b_lo]);
+                            proposed.push_str(&code);
+                            proposed.push_str(&base[b_hi..]);
+                            self.propose_ai_edit(
+                                ctx,
+                                path,
+                                Some(proposed),
+                                true,
+                                None,
+                                "Inline AI edit".to_string(),
+                                None,
+                            );
                         }
                     }
-                    self.ai_inline_pending_text = Some(code);
-                    self.ai_inline_shown_chars = 0;
-                    self.ai_inline_review = true;
                     ctx.request_repaint();
                 }
                 Ok(Err(err)) => {
@@ -11241,19 +11633,88 @@ impl eframe::App for EditorApp {
                 }
             }
         }
-        // Smooth typewriter reveal into the active tab
+        // Advance AI diff-review writing animation (frame-driven, capped <= 10s, respects reduced motion)
+        let dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 0.08);
+        if self.review_mgr.tick_all(dt) {
+            ctx.request_repaint();
+        }
+        self.handle_review_shortcuts(ctx);
+
+        // Cline-style editor-area sweep animation (StartBeat -> Sweeping -> EndBeat)
+        if let Some(mut anim) = self.edit_anim.take() {
+            let mut keep = true;
+            match anim.phase {
+                EditAnimPhase::StartBeat => {
+                    if anim.timer.elapsed().as_millis() >= 400 {
+                        anim.phase = EditAnimPhase::Sweeping;
+                        anim.timer = Instant::now();
+                    }
+                }
+                EditAnimPhase::Sweeping => {
+                    if anim.frame_idx < anim.frames.len() {
+                        let delay = anim.frames[anim.frame_idx].delay_ms as u128;
+                        if anim.timer.elapsed().as_millis() >= delay {
+                            anim.active_line = anim.frames[anim.frame_idx].active_line;
+                            anim.frame_idx += 1;
+                            anim.timer = Instant::now();
+                            if let Some(tab) = self.open_tabs.iter_mut().find(|t| t.path == anim.tab_path) {
+                                tab.cursor_line = anim.active_line + 1;
+                            }
+                        }
+                    } else {
+                        anim.phase = EditAnimPhase::EndBeat;
+                        anim.timer = Instant::now();
+                    }
+                }
+                EditAnimPhase::EndBeat => {
+                    if anim.timer.elapsed().as_millis() >= 250 {
+                        if let Some(tab) = self.open_tabs.iter_mut().find(|t| t.path == anim.tab_path) {
+                            tab.cursor_line = anim.first_changed_line + 1;
+                        }
+                        keep = false;
+                    }
+                }
+            }
+            if keep {
+                self.edit_anim = Some(anim);
+                ctx.request_repaint();
+            }
+        }
+
+        // Smooth typewriter reveal into the active tab (line-by-line like Cline's edit preview)
         if self.ai_inline_review {
             if let Some(full_code) = self.ai_inline_pending_text.clone() {
-                let total_chars = full_code.chars().count();
-                if self.ai_inline_shown_chars < total_chars {
-                    let step = (total_chars / 60).clamp(2, 10);
-                    self.ai_inline_shown_chars =
-                        (self.ai_inline_shown_chars + step).min(total_chars);
+                let total_lines = full_code.lines().count().max(1);
+                // Track revealed lines instead of chars for smoother line-by-line animation
+                if self.ai_inline_shown_chars < full_code.chars().count() {
+                    // Advance by one line per frame for smooth preview
+                    let revealed_text: String = full_code.chars().take(self.ai_inline_shown_chars).collect();
+                    let revealed_lines = revealed_text.lines().count();
+                    let next_lines = (revealed_lines + 1).min(total_lines);
+                    // find char index at end of next_lines
+                    let mut idx = 0usize;
+                    let mut count = 0usize;
+                    for (i, c) in full_code.char_indices() {
+                        if c == '\n' {
+                            count += 1;
+                            if count >= next_lines {
+                                idx = i + 1;
+                                break;
+                            }
+                        }
+                    }
+                    if idx == 0 {
+                        idx = full_code.chars().count();
+                    }
+                    let new_shown = idx.min(full_code.chars().count());
+                    if new_shown > self.ai_inline_shown_chars {
+                        self.ai_inline_shown_chars = new_shown;
+                    }
                     let partial: String =
                         full_code.chars().take(self.ai_inline_shown_chars).collect();
-                    if let (Some(idx), Some((lo, hi))) = (self.active_tab_idx, self.ai_inline_range)
+                    if let (Some(idx_tab), Some((lo, hi))) = (self.active_tab_idx, self.ai_inline_range)
                     {
-                        if let Some(tab) = self.open_tabs.get_mut(idx) {
+                        if let Some(tab) = self.open_tabs.get_mut(idx_tab) {
                             let base = &self.ai_inline_orig_content;
                             let b_lo = base
                                 .char_indices()
@@ -11307,7 +11768,485 @@ impl eframe::App for EditorApp {
     }
 }
 
+
 impl EditorApp {
+    /// **Single apply pipeline** for ALL AI code edits (agent tools, chat Apply, inline AI).
+    /// No other path writes AI code into a file.
+    #[allow(clippy::too_many_arguments)]
+    fn propose_ai_edit(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        proposed: Option<String>,
+        is_full_file: bool,
+        block_id: Option<u64>,
+        label: String,
+        snapshot_mtime: Option<std::time::SystemTime>,
+    ) {
+        if let Some(bid) = block_id {
+            if self.review_mgr.has_block_applied(bid) {
+                self.show_toast("This code block was already applied.");
+                return;
+            }
+        }
+
+        // Open existing file tab without touching disk for new files.
+        let disk_raw = fs::read_to_string(&path).ok();
+        let tab_raw = self
+            .open_tabs
+            .iter()
+            .find(|t| t.path == path)
+            .map(|t| t.content.clone());
+
+        let (file_kind, original_raw) = match (&proposed, &tab_raw, &disk_raw) {
+            (None, Some(tc), _) => (super::review::FileKind::DeletedFile, tc.clone()),
+            (None, None, Some(dc)) => (super::review::FileKind::DeletedFile, dc.clone()),
+            (None, None, None) => {
+                self.show_toast("File no longer exists on disk.");
+                return;
+            }
+            (Some(_), Some(tc), _) => (super::review::FileKind::Existing, tc.clone()),
+            (Some(_), None, Some(dc)) => (super::review::FileKind::Existing, dc.clone()),
+            (Some(_), None, None) => (super::review::FileKind::NewFile, String::new()),
+        };
+
+        // Ensure a tab exists so the user reviews directly inside the editor.
+        if !self.open_tabs.iter().any(|t| t.path == path) {
+            let mut tab = OpenTab::new(path.clone(), super::review::normalize_lf(&original_raw));
+            tab.dirty = false;
+            self.open_tabs.push(tab);
+        }
+        if let Some(pos) = self.open_tabs.iter().position(|t| t.path == path) {
+            self.active_tab_idx = Some(pos);
+        }
+
+        // Detect conflict if file changed on disk after AI read it.
+        let cur_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let conflict_warning = match (snapshot_mtime, cur_mtime) {
+            (Some(snap), Some(cur)) if snap != cur => {
+                Some("File changed after the AI read it. Verify chunks carefully.".to_string())
+            }
+            _ => None,
+        };
+
+        // If a review is already pending for this file, layer onto the same review while keeping
+        // original_text as the last accepted version!
+        let base_for_merge = if let Some(existing) = self.review_mgr.get(&path) {
+            existing.original_text.clone()
+        } else {
+            original_raw.clone()
+        };
+        let mut block_ids = if let Some(existing) = self.review_mgr.get(&path) {
+            existing.source_block_ids.clone()
+        } else {
+            Vec::new()
+        };
+        if let Some(bid) = block_id {
+            if !block_ids.contains(&bid) {
+                block_ids.push(bid);
+            }
+        }
+
+        let target_raw = match proposed {
+            None => String::new(),
+            Some(p_str) => match super::review::merge_proposed_content(
+                &base_for_merge,
+                &p_str,
+                is_full_file || file_kind == super::review::FileKind::NewFile,
+            ) {
+                super::review::MergeResult::Merged(merged) => merged,
+                super::review::MergeResult::Ambiguous(msg)
+                | super::review::MergeResult::NoMatch(msg) => {
+                    self.show_toast(msg);
+                    return;
+                }
+            },
+        };
+
+        // Create checkpoint & single-step Ctrl+Z undo snapshot before apply.
+        let snap_opt = if file_kind == super::review::FileKind::NewFile {
+            None
+        } else {
+            Some(base_for_merge.clone())
+        };
+        if !self.review_mgr.has_active_review(&path) {
+            self.review_mgr
+                .create_checkpoint(label, vec![(path.clone(), snap_opt)]);
+            self.last_ai_undo_tab = Some(path.clone());
+        }
+
+        let speed = super::review::DiffAnimSpeed::from_str_key(&self.settings.diff_anim_speed);
+        let mut rev = super::review::FileReview::new(
+            path.clone(),
+            file_kind,
+            &base_for_merge,
+            &target_raw,
+            speed,
+            block_id,
+            conflict_warning,
+        );
+        rev.source_block_ids = block_ids;
+
+        if rev.chunks.is_empty() {
+            self.show_toast("No differences to review.");
+            return;
+        }
+
+        self.review_mgr.reviews.retain(|r| r.path != path);
+        self.review_mgr.reviews.push(rev);
+        self.review_mgr.sync_badges();
+        ctx.request_repaint();
+    }
+
+    fn handle_review_ui_actions(
+        &mut self,
+        ctx: &egui::Context,
+        actions: Vec<super::review_ui::ReviewUiAction>,
+    ) {
+        let Some(active_path) = self.active_tab_idx.and_then(|i| self.open_tabs.get(i).map(|t| t.path.clone())) else {
+            return;
+        };
+        for act in actions {
+            match act {
+                super::review_ui::ReviewUiAction::AcceptChunk(cid) => {
+                    if let Some(r) = self.review_mgr.get_mut(&active_path) {
+                        r.accept_chunk(cid);
+                    }
+                }
+                super::review_ui::ReviewUiAction::RejectChunk(cid) => {
+                    if let Some(r) = self.review_mgr.get_mut(&active_path) {
+                        r.reject_chunk(cid);
+                    }
+                }
+                super::review_ui::ReviewUiAction::AcceptAll(p) => {
+                    if let Some(r) = self.review_mgr.get_mut(&p) {
+                        r.accept_all();
+                    }
+                }
+                super::review_ui::ReviewUiAction::RejectAll(p) => {
+                    if let Some(r) = self.review_mgr.get_mut(&p) {
+                        r.reject_all();
+                    }
+                }
+                super::review_ui::ReviewUiAction::AcceptAllFiles => {
+                    for r in &mut self.review_mgr.reviews {
+                        r.accept_all();
+                    }
+                }
+                super::review_ui::ReviewUiAction::RejectAllFiles => {
+                    for r in &mut self.review_mgr.reviews {
+                        r.reject_all();
+                    }
+                }
+                super::review_ui::ReviewUiAction::SkipAnimation => {
+                    if let Some(r) = self.review_mgr.get_mut(&active_path) {
+                        r.skip_animation();
+                    }
+                }
+                super::review_ui::ReviewUiAction::StopAnimation => {
+                    if let Some(r) = self.review_mgr.get_mut(&active_path) {
+                        r.reject_all();
+                    }
+                    self.show_toast("AI apply stopped — original restored.");
+                }
+                super::review_ui::ReviewUiAction::PrevChunk => {
+                    if let Some(r) = self.review_mgr.get_mut(&active_path) {
+                        if let Some(ln) = r.prev_pending_chunk() {
+                            r.anim_scroll_target_line = Some(ln);
+                        }
+                    }
+                }
+                super::review_ui::ReviewUiAction::NextChunk => {
+                    if let Some(r) = self.review_mgr.get_mut(&active_path) {
+                        if let Some(ln) = r.next_pending_chunk() {
+                            r.anim_scroll_target_line = Some(ln);
+                        }
+                    }
+                }
+                super::review_ui::ReviewUiAction::OpenFile(p) => {
+                    self.load_file(&p);
+                }
+                super::review_ui::ReviewUiAction::RestoreCheckpoint(cp_id) => {
+                    self.restore_checkpoint(cp_id);
+                }
+            }
+        }
+        self.finalize_resolved_reviews();
+        ctx.request_repaint();
+    }
+
+    fn finalize_resolved_reviews(&mut self) {
+        let resolved = self.review_mgr.cleanup_resolved();
+        for r in resolved {
+            if r.should_delete_file_on_disk() {
+                let _ = fs::remove_file(&r.path);
+                if let Some(pos) = self.open_tabs.iter().position(|t| t.path == r.path) {
+                    self.open_tabs.remove(pos);
+                    self.active_tab_idx = if self.open_tabs.is_empty() {
+                        None
+                    } else {
+                        Some(pos.min(self.open_tabs.len() - 1))
+                    };
+                }
+                self.dir_cache.clear();
+                self.show_toast("Deleted file after review approval.");
+                continue;
+            }
+            let final_lf = r.materialized_lf();
+            let final_disk = r.materialized_disk_content();
+            let changed = final_lf != r.original_text;
+            if let Some(tab) = self.open_tabs.iter_mut().find(|t| t.path == r.path) {
+                tab.content = final_lf;
+                tab.cached_line_count = tab.content.split('\n').count().max(1);
+                tab.recompute_git_diffs();
+                if changed || r.file_kind == super::review::FileKind::NewFile {
+                    if let Some(parent) = r.path.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    if fs::write(&r.path, &final_disk).is_ok() {
+                        tab.dirty = false;
+                        tab.disk_mtime = fs::metadata(&r.path).and_then(|m| m.modified()).ok();
+                        tab.disk_conflict = false;
+                        self.dir_cache.clear();
+                    } else {
+                        tab.dirty = true;
+                    }
+                }
+            } else if r.accepted_count() > 0 {
+                if let Some(parent) = r.path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(&r.path, &final_disk);
+                self.dir_cache.clear();
+            }
+        }
+    }
+
+    fn restore_checkpoint(&mut self, cp_id: u64) {
+        let Some(pos) = self.review_mgr.checkpoints.iter().position(|c| c.id == cp_id) else {
+            return;
+        };
+        let cp = self.review_mgr.checkpoints.remove(pos);
+        for (p, orig_opt) in cp.files {
+            self.review_mgr.reviews.retain(|r| r.path != p);
+            match orig_opt {
+                Some(orig) => {
+                    let _ = fs::write(&p, &orig);
+                    let norm = super::review::normalize_lf(&orig);
+                    if let Some(tab) = self.open_tabs.iter_mut().find(|t| t.path == p) {
+                        tab.content = norm;
+                        tab.dirty = false;
+                        tab.cached_line_count = tab.content.split('\n').count().max(1);
+                        tab.recompute_git_diffs();
+                    }
+                }
+                None => {
+                    let _ = fs::remove_file(&p);
+                    if let Some(tp) = self.open_tabs.iter().position(|t| t.path == p) {
+                        self.open_tabs.remove(tp);
+                    }
+                }
+            }
+        }
+        self.review_mgr.sync_badges();
+        self.show_toast(format!("Restored checkpoint: {}", cp.label));
+    }
+
+    fn handle_review_shortcuts(&mut self, ctx: &egui::Context) {
+        let Some(active_path) = self.active_tab_idx.and_then(|i| self.open_tabs.get(i).map(|t| t.path.clone())) else {
+            return;
+        };
+        let has_review = self.review_mgr.has_active_review(&active_path);
+        if has_review {
+            let mut acts = Vec::new();
+            let is_anim = self.review_mgr.get(&active_path).is_some_and(|r| r.phase == super::review::ReviewPhase::Animating);
+            let cur_cid = self.review_mgr.get(&active_path).and_then(|r| r.chunks.get(r.active_chunk_idx).map(|c| c.id));
+            ctx.input(|i| {
+                if is_anim && i.key_pressed(Key::Escape) {
+                    acts.push(super::review_ui::ReviewUiAction::SkipAnimation);
+                } else if !is_anim {
+                    if i.modifiers.alt && i.modifiers.shift && i.key_pressed(Key::Y) {
+                        acts.push(super::review_ui::ReviewUiAction::AcceptAll(active_path.clone()));
+                    } else if i.modifiers.alt && i.modifiers.shift && i.key_pressed(Key::N) {
+                        acts.push(super::review_ui::ReviewUiAction::RejectAll(active_path.clone()));
+                    } else if i.modifiers.alt && i.key_pressed(Key::Y) {
+                        if let Some(cid) = cur_cid {
+                            acts.push(super::review_ui::ReviewUiAction::AcceptChunk(cid));
+                        }
+                    } else if i.modifiers.alt && i.key_pressed(Key::N) {
+                        if let Some(cid) = cur_cid {
+                            acts.push(super::review_ui::ReviewUiAction::RejectChunk(cid));
+                        }
+                    } else if i.modifiers.shift && i.key_pressed(Key::F7) {
+                        acts.push(super::review_ui::ReviewUiAction::PrevChunk);
+                    } else if i.key_pressed(Key::F7) {
+                        acts.push(super::review_ui::ReviewUiAction::NextChunk);
+                    }
+                }
+            });
+            if !acts.is_empty() {
+                self.handle_review_ui_actions(ctx, acts);
+                return;
+            }
+        }
+
+        // Single Ctrl+Z undoes a whole AI apply!
+        let ctrl_z = ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command) && !i.modifiers.shift && i.key_pressed(Key::Z));
+        if ctrl_z && (has_review || self.last_ai_undo_tab.as_ref() == Some(&active_path)) {
+            if let Some(entry) = self.review_mgr.undo_stack.pop() {
+                for (p, orig_opt) in entry.files {
+                    self.review_mgr.reviews.retain(|r| r.path != p);
+                    match orig_opt {
+                        Some(orig) => {
+                            let _ = fs::write(&p, &orig);
+                            let norm = super::review::normalize_lf(&orig);
+                            if let Some(tab) = self.open_tabs.iter_mut().find(|t| t.path == p) {
+                                tab.content = norm;
+                                tab.dirty = false;
+                                tab.cached_line_count = tab.content.split('\n').count().max(1);
+                                tab.recompute_git_diffs();
+                            }
+                        }
+                        None => {
+                            let _ = fs::remove_file(&p);
+                            if let Some(tp) = self.open_tabs.iter().position(|t| t.path == p) {
+                                self.open_tabs.remove(tp);
+                            }
+                        }
+                    }
+                }
+                self.last_ai_undo_tab = None;
+                self.review_mgr.sync_badges();
+                self.show_toast(format!("Undid AI apply: {}", entry.label));
+            }
+        }
+    }
+}
+
+fn find_tool_on_path(tool: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    let exts: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ".bat", ""]
+    } else {
+        &[""]
+    };
+    for dir in std::env::split_paths(&path_var) {
+        for ext in exts {
+            if dir.join(format!("{tool}{ext}")).is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn build_run_command_for_file(path: &Path) -> Option<Result<String, String>> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let p_str = path.to_string_lossy();
+    let stem = path.file_stem()?.to_string_lossy();
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let out_exe = parent.join(if cfg!(windows) {
+        format!("{stem}.exe")
+    } else {
+        stem.to_string()
+    });
+    let out_str = out_exe.to_string_lossy();
+
+    let cmd = match ext.as_str() {
+        "c" => {
+            if find_tool_on_path("gcc") {
+                Ok(format!("gcc \"{p_str}\" -o \"{out_str}\" && \"{out_str}\""))
+            } else if find_tool_on_path("clang") {
+                Ok(format!("clang \"{p_str}\" -o \"{out_str}\" && \"{out_str}\""))
+            } else {
+                Err("No C compiler found on PATH (install gcc / MinGW-w64 or clang).".to_string())
+            }
+        }
+        "cpp" | "cc" | "cxx" => {
+            if find_tool_on_path("g++") {
+                Ok(format!("g++ \"{p_str}\" -o \"{out_str}\" && \"{out_str}\""))
+            } else if find_tool_on_path("clang++") {
+                Ok(format!("clang++ \"{p_str}\" -o \"{out_str}\" && \"{out_str}\""))
+            } else {
+                Err("No C++ compiler found on PATH (install g++ / MinGW-w64 or clang++).".to_string())
+            }
+        }
+        "rs" => {
+            if parent.join("Cargo.toml").is_file() && find_tool_on_path("cargo") {
+                Ok("cargo run".to_string())
+            } else if find_tool_on_path("rustc") {
+                Ok(format!("rustc \"{p_str}\" -o \"{out_str}\" && \"{out_str}\""))
+            } else {
+                Err("No Rust toolchain found on PATH (install rustup / cargo / rustc).".to_string())
+            }
+        }
+        "go" => {
+            if find_tool_on_path("go") {
+                Ok(format!("go run \"{p_str}\""))
+            } else {
+                Err("Go compiler not found on PATH.".to_string())
+            }
+        }
+        "java" => {
+            if find_tool_on_path("javac") && find_tool_on_path("java") {
+                Ok(format!(
+                    "javac \"{p_str}\" && java -cp \"{}\" \"{stem}\"",
+                    parent.to_string_lossy()
+                ))
+            } else {
+                Err("JDK (javac/java) not found on PATH.".to_string())
+            }
+        }
+        "js" | "mjs" => {
+            if find_tool_on_path("node") {
+                Ok(format!("node \"{p_str}\""))
+            } else {
+                Err("Node.js not found on PATH.".to_string())
+            }
+        }
+        "ts" => {
+            if find_tool_on_path("npx") {
+                Ok(format!("npx ts-node \"{p_str}\""))
+            } else {
+                Err("Node.js / npx not found on PATH.".to_string())
+            }
+        }
+        _ => return None,
+    };
+    Some(cmd)
+}
+
+impl EditorApp {
+    fn run_active_compiled_file(&mut self, ctx: &egui::Context) {
+        self.save_active_tab();
+        let Some(path) = self
+            .active_tab_idx
+            .and_then(|i| self.open_tabs.get(i).map(|t| t.path.clone()))
+        else {
+            return;
+        };
+        let Some(result) = build_run_command_for_file(&path) else {
+            self.show_toast("No build/run toolchain configured for this file type.");
+            return;
+        };
+        match result {
+            Ok(cmd) => {
+                if let Some(parent) = path.parent() {
+                    self.terminal.set_cwd(parent);
+                }
+                self.terminal.open = true;
+                self.focus_dock_tab(DockTab::Terminal);
+                self.coder_pty.queue_command(cmd);
+                ctx.request_repaint();
+            }
+            Err(msg) => {
+                self.show_toast(msg);
+            }
+        }
+    }
+
     fn session_path() -> Option<PathBuf> {
         if let Ok(appdata) = std::env::var("APPDATA") {
             let dir = PathBuf::from(appdata).join("Editor");

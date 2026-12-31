@@ -1,0 +1,50 @@
+@echo off
+setlocal
+
+cd /d "%~dp0"
+if errorlevel 1 (
+    echo Failed to open the project directory.
+    exit /b 1
+)
+
+echo Building the editor in release mode...
+cargo build --release
+if errorlevel 1 (
+    echo Build failed. The existing editor executable was not replaced.
+    exit /b 1
+)
+
+if not exist "target\release\editor.exe" (
+    echo Build completed, but target\release\editor.exe was not found.
+    exit /b 1
+)
+
+if not exist "dist" mkdir "dist"
+if errorlevel 1 (
+    echo Failed to create the dist directory.
+    exit /b 1
+)
+
+copy /Y "target\release\editor.exe" "dist\editor.new.exe" >nul
+if errorlevel 1 (
+    echo Failed to stage the new editor executable.
+    exit /b 1
+)
+
+move /Y "dist\editor.new.exe" "dist\editor.exe" >nul
+if errorlevel 1 (
+    echo Failed to replace dist\editor.exe. Close the editor if it is running.
+    del /Q "dist\editor.new.exe" >nul 2>nul
+    exit /b 1
+)
+
+echo Updated dist\editor.exe.
+echo Cleaning the project's Cargo build cache...
+cargo clean
+if errorlevel 1 (
+    echo The editor was updated, but Cargo cache cleanup failed.
+    exit /b 1
+)
+
+echo Build, replacement, and cache cleanup completed successfully.
+exit /b 0

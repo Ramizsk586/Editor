@@ -868,7 +868,8 @@ impl LocalAiManager {
                     if preferred != self.config.backend {
                         self.config.backend = preferred;
                         self.detected = detected;
-                        self.refresh_all();
+                        self.models = models;
+                        self.config.save();
                         return;
                     }
                 }

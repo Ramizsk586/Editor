@@ -43,14 +43,6 @@ impl CoderPty {
         self.pending_focus = true;
     }
 
-    #[allow(dead_code)]
-    pub fn ensure_started(&mut self, ctx: &egui::Context, cwd: &Path, shell: &str) {
-        if self.writer.is_some() {
-            return;
-        }
-        self.start(ctx, cwd, shell);
-    }
-
     pub fn start(&mut self, ctx: &egui::Context, cwd: &Path, shell: &str) {
         self.stop();
         self.status_error = None;
