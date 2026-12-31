@@ -19,10 +19,16 @@ cargo build --release
 
 ## Replace the binary and clean cache
 
-Run the provided `build.bat` from the project root. It builds in release mode, copies `target\release\editor.exe` to `dist\editor.exe` (replacing the old binary), then runs `cargo clean` to remove build cache so the source tree stays clean.
+Run the provided `bat\build.bat` from the project root. It builds in release mode, copies `target\release\editor.exe` to `dist\editor.exe` (replacing the old binary), then runs `cargo clean` to remove build cache so the source tree stays clean.
 
 ```powershell
-.\build.bat
+.\bat\build.bat
+```
+
+To launch the built editor:
+
+```powershell
+.\bat\app.bat
 ```
 
 ## Manual build + cleanup

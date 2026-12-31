@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-cd /d "%~dp0"
+cd /d "%~dp0.."
 if errorlevel 1 (
     echo Failed to open the project directory.
     exit /b 1
