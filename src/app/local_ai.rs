@@ -259,6 +259,7 @@ impl LocalAiConfig {
 
 enum ScanEvent {
     Done {
+        gen: u64,
         detected: DetectedBackends,
         models: Vec<LocalModelFile>,
     },
@@ -287,6 +288,7 @@ pub struct LocalAiManager {
     log_rx: Option<Receiver<String>>,
     action_rx: Option<Receiver<ActionEvent>>,
     scan_rx: Option<Receiver<ScanEvent>>,
+    scan_gen: u64,
     scanned_once: bool,
     auto_picked_backend: bool,
     poll_counter: u32,
@@ -319,6 +321,7 @@ impl Default for LocalAiManager {
             log_rx: None,
             action_rx: None,
             scan_rx: None,
+            scan_gen: 0,
             scanned_once: false,
             auto_picked_backend: has_saved_backend,
             poll_counter: 0,
@@ -335,9 +338,8 @@ impl LocalAiManager {
     }
 
     pub fn refresh_all(&mut self) {
-        if self.scanning {
-            return;
-        }
+        self.scan_gen = self.scan_gen.wrapping_add(1);
+        let gen = self.scan_gen;
         self.scanning = true;
         let backend = self.config.backend;
         let models_dir = PathBuf::from(self.config.models_dir.trim());
@@ -413,7 +415,7 @@ impl LocalAiManager {
                 }
             };
 
-            let _ = tx.send(ScanEvent::Done { detected, models });
+            let _ = tx.send(ScanEvent::Done { gen, detected, models });
         });
     }
 
@@ -772,6 +774,7 @@ impl LocalAiManager {
     }
 
     pub fn stop_server(&mut self) {
+        self.action_rx = None;
         match self.config.backend {
             LocalBackend::LmStudio => {
                 let lms_opt = self.detected.lms_exe.clone().or_else(detect_lms_exe);
@@ -851,8 +854,29 @@ impl LocalAiManager {
 
     pub fn poll(&mut self) {
         // Poll async backend & model scan
+        let mut scan_done: Option<(u64, DetectedBackends, Vec<LocalModelFile>)> = None;
+        let mut scan_disconnected = false;
         if let Some(rx) = &self.scan_rx {
-            if let Ok(ScanEvent::Done { detected, models }) = rx.try_recv() {
+            match rx.try_recv() {
+                Ok(ScanEvent::Done {
+                    gen,
+                    detected,
+                    models,
+                }) => {
+                    scan_done = Some((gen, detected, models));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    scan_disconnected = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if scan_disconnected {
+            self.scanning = false;
+            self.scan_rx = None;
+        }
+        if let Some((gen, detected, models)) = scan_done {
+            if gen == self.scan_gen {
                 self.scanning = false;
                 self.scan_rx = None;
                 let auto_switch = !self.auto_picked_backend;
@@ -867,9 +891,15 @@ impl LocalAiManager {
                     };
                     if preferred != self.config.backend {
                         self.config.backend = preferred;
+                        if self.config.llama_server_path.is_empty() {
+                            if let Some(ref le) = detected.llama_exe {
+                                self.config.llama_server_path = le.clone();
+                            }
+                        }
                         self.detected = detected;
-                        self.models = models;
+                        self.models.clear();
                         self.config.save();
+                        self.refresh_all();
                         return;
                     }
                 }
@@ -892,12 +922,27 @@ impl LocalAiManager {
         // Poll async action logs (lms load / winget install)
         let mut logs_buf = Vec::new();
         let mut done_ev: Option<Result<String, String>> = None;
+        let mut action_disconnected = false;
         if let Some(rx) = &self.action_rx {
-            while let Ok(ev) = rx.try_recv() {
-                match ev {
-                    ActionEvent::Log(l) => logs_buf.push(l),
-                    ActionEvent::Done(res) => done_ev = Some(res),
+            loop {
+                match rx.try_recv() {
+                    Ok(ActionEvent::Log(l)) => logs_buf.push(l),
+                    Ok(ActionEvent::Done(res)) => {
+                        done_ev = Some(res);
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        action_disconnected = true;
+                        break;
+                    }
                 }
+            }
+        }
+        if action_disconnected && done_ev.is_none() {
+            self.action_rx = None;
+            if matches!(self.status, ServerStatus::Starting | ServerStatus::Installing) {
+                self.status = ServerStatus::Stopped;
             }
         }
         for l in logs_buf {
@@ -954,6 +999,11 @@ impl LocalAiManager {
 
         if let Some(ch) = &mut self.child {
             if let Ok(Some(exit_status)) = ch.try_wait() {
+                if let Some(rx) = &self.log_rx {
+                    while let Ok(line) = rx.try_recv() {
+                        self.push_log(line);
+                    }
+                }
                 self.push_log(format!(
                     "[Server] Exited ({}).",
                     exit_status.code().unwrap_or(-1)
@@ -1364,7 +1414,12 @@ fn extract_params_hint(s: &str) -> String {
 }
 
 fn extract_quant_hint(fname: &str) -> String {
-    let stem = fname.trim_end_matches(".gguf").trim_end_matches(".GGUF");
+    let lower = fname.to_ascii_lowercase();
+    let stem = if lower.ends_with(".gguf") {
+        &fname[..fname.len() - 5]
+    } else {
+        fname
+    };
     for tok in stem.split(|c: char| matches!(c, '-' | '_')) {
         let up = tok.to_ascii_uppercase();
         if up.starts_with('Q')

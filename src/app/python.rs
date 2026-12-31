@@ -215,15 +215,20 @@ fn scan_envs(project_root: Option<&Path>) -> (Vec<PythonEnv>, Vec<PythonEnv>, Ve
 
 fn read_pyvenv_version(venv_dir: &Path) -> Option<String> {
     let cfg = fs::read_to_string(venv_dir.join("pyvenv.cfg")).ok()?;
+    let mut fallback = None;
     for line in cfg.lines() {
-        if let Some(rest) = line.strip_prefix("version") {
-            let val = rest.trim_start_matches(|c: char| c == ' ' || c == '=' || c == '_');
-            if !val.is_empty() {
-                return Some(val.trim().to_string());
+        if let Some((k, v)) = line.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if key == "version" && !val.is_empty() {
+                return Some(val.to_string());
+            }
+            if key == "version_info" && !val.is_empty() && fallback.is_none() {
+                fallback = Some(val.to_string());
             }
         }
     }
-    None
+    fallback
 }
 
 impl PythonManager {
@@ -259,18 +264,11 @@ impl PythonManager {
                             self.active_env = None;
                         }
                     }
-                    if self.active_env.is_none()
-                        || matches!(
-                            self.active_env.as_ref().map(|e| e.kind),
-                            Some(EnvKind::Global)
-                        )
-                    {
+                    if self.active_env.is_none() {
                         if let Some(v) = self.venv_envs.first() {
                             self.active_env = Some(v.clone());
-                        } else if self.active_env.is_none() {
-                            if let Some(g) = self.global_envs.first() {
-                                self.active_env = Some(g.clone());
-                            }
+                        } else if let Some(g) = self.global_envs.first() {
+                            self.active_env = Some(g.clone());
                         }
                     }
                     if let Some(queued) = self.pending_refresh_root.take() {
@@ -325,6 +323,18 @@ impl PythonManager {
     pub fn create_env(&mut self, ctx: &egui::Context, project_root: Option<&Path>) {
         let name = self.create_name.trim().to_string();
         if name.is_empty() || self.busy {
+            return;
+        }
+        let invalid_name = name.starts_with('-')
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains("..")
+            || Path::new(&name).is_absolute();
+        if invalid_name {
+            self.status_msg = "Invalid environment name (no path separators, '..', or leading '-').".to_string();
+            self.status_is_error = true;
             return;
         }
         let kind = self.create_kind;
@@ -417,10 +427,24 @@ impl PythonManager {
 
         thread::spawn(move || {
             let (msg, ok) = match env_kind {
-                EnvKind::Venv | EnvKind::Uv => match fs::remove_dir_all(&env_path) {
-                    Ok(()) => (format!("Deleted {env_name}"), true),
-                    Err(e) => (format!("Delete failed: {e}"), false),
-                },
+                EnvKind::Venv | EnvKind::Uv => {
+                    let target = Path::new(&env_path);
+                    let is_safe_venv = target.is_dir()
+                        && target.join("pyvenv.cfg").is_file()
+                        && fs::symlink_metadata(target)
+                            .is_ok_and(|m| !m.file_type().is_symlink());
+                    if !is_safe_venv {
+                        (
+                            "Refusing to delete: target is not a regular virtual environment (missing pyvenv.cfg or is a symlink).".to_string(),
+                            false,
+                        )
+                    } else {
+                        match fs::remove_dir_all(&env_path) {
+                            Ok(()) => (format!("Deleted {env_name}"), true),
+                            Err(e) => (format!("Delete failed: {e}"), false),
+                        }
+                    }
+                }
                 EnvKind::Conda => match silent_command("conda")
                     .args(["env", "remove", "-n", &env_name, "-y"])
                     .output()

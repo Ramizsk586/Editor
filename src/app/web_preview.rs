@@ -3,6 +3,15 @@
 use eframe::egui::{self, Color32, Frame, RichText, Rounding, Stroke};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static BLOCK_UNSAFE_URLS: AtomicBool = AtomicBool::new(true);
+static BLOCK_EXTERNAL_CSS: AtomicBool = AtomicBool::new(true);
+
+pub fn set_security_options(block_unsafe_urls: bool, block_external_css: bool) {
+    BLOCK_UNSAFE_URLS.store(block_unsafe_urls, Ordering::Relaxed);
+    BLOCK_EXTERNAL_CSS.store(block_external_css, Ordering::Relaxed);
+}
 
 pub struct WebPreviewState {
     values: HashMap<String, String>,
@@ -162,7 +171,7 @@ struct Renderer<'a> {
 impl Renderer<'_> {
     fn draw_node(&mut self, ui: &mut egui::Ui, node: &Node, parent: &Style) {
         if !node.text.trim().is_empty() {
-            ui.label(style_text(node.text.trim(), parent, self.base_size));
+            ui.label(style_text(node.text.trim(), parent, self.base_size, self.zoom));
         }
         for child in &node.children {
             if matches!(
@@ -203,7 +212,7 @@ impl Renderer<'_> {
                 } else {
                     child.text.trim()
                 };
-                let text = style_text(label, &style, self.base_size);
+                let text = style_text(label, &style, self.base_size, self.zoom);
                 let key = attr(child, "id")
                     .or_else(|| attr(child, "name"))
                     .map(str::to_string)
@@ -258,7 +267,12 @@ impl Renderer<'_> {
                         );
                     }
                 } else {
-                    ui.hyperlink_to(text, attr(child, "href").unwrap_or("#"));
+                    let href = attr(child, "href").unwrap_or("#");
+                    if is_safe_preview_url(href) {
+                        ui.hyperlink_to(text, href);
+                    } else {
+                        ui.label(text).on_hover_text(format!("Blocked unsafe link: {href}"));
+                    }
                 }
                 continue;
             }
@@ -337,7 +351,7 @@ impl Renderer<'_> {
             heading.size.get_or_insert(default);
             heading.bold = true;
             if !node.text.trim().is_empty() {
-                ui.label(style_text(node.text.trim(), &heading, self.base_size));
+                ui.label(style_text(node.text.trim(), &heading, self.base_size, self.zoom));
             }
             for ch in &node.children {
                 self.draw_node(ui, ch, &heading);
@@ -380,9 +394,6 @@ impl Renderer<'_> {
         if let Some(inline) = attr(node, "style") {
             merge_style(&mut style, &parse_declarations(inline));
         }
-        if let Some(size) = style.size {
-            style.size = Some(size * self.zoom);
-        }
         if matches!(node.tag.as_str(), "strong" | "b") {
             style.bold = true;
         }
@@ -396,8 +407,20 @@ impl Renderer<'_> {
     }
 }
 
-fn style_text(text: &str, style: &Style, base: f32) -> RichText {
-    let mut r = RichText::new(text.to_string()).size(style.size.unwrap_or(base));
+fn is_safe_preview_url(url: &str) -> bool {
+    if !BLOCK_UNSAFE_URLS.load(Ordering::Relaxed) {
+        return true;
+    }
+    let u = url.trim().to_ascii_lowercase();
+    u.is_empty()
+        || u.starts_with('#')
+        || u.starts_with("http://")
+        || u.starts_with("https://")
+        || u.starts_with("mailto:")
+}
+
+fn style_text(text: &str, style: &Style, base: f32, zoom: f32) -> RichText {
+    let mut r = RichText::new(text.to_string()).size(style.size.map(|s| s * zoom).unwrap_or(base));
     if let Some(c) = style.color {
         r = r.color(c);
     }
@@ -411,6 +434,7 @@ fn style_text(text: &str, style: &Style, base: f32) -> RichText {
 }
 
 fn parse_html(html: &str) -> Node {
+    const MAX_HTML_DEPTH: usize = 128;
     let mut tree_stack: Vec<Node> = vec![Node {
         tag: "root".into(),
         ..Default::default()
@@ -442,7 +466,7 @@ fn parse_html(html: &str) -> Node {
                         attrs,
                         ..Default::default()
                     };
-                    if sc {
+                    if sc || tree_stack.len() >= MAX_HTML_DEPTH {
                         tree_stack.last_mut().unwrap().children.push(n);
                     } else {
                         tree_stack.push(n);
@@ -450,6 +474,11 @@ fn parse_html(html: &str) -> Node {
                 }
                 j += e + 1;
                 continue;
+            } else {
+                if let Some(n) = tree_stack.last_mut() {
+                    n.text.push_str(&decode_entities(&html[j..]));
+                }
+                break;
             }
         }
         let next = html[j..].find('<').map(|n| j + n).unwrap_or(html.len());
@@ -542,10 +571,13 @@ fn selector_matches(s: &str, n: &Node) -> bool {
 }
 
 fn parse_css(html: &str, source_path: &Path) -> Vec<Rule> {
-    let low = html.to_lowercase();
+    let low = html.to_ascii_lowercase();
     let mut out = Vec::new();
     let mut pos = 0;
-    while let Some(st) = low[pos..].find("<style") {
+    while pos < low.len() {
+        let Some(st) = low[pos..].find("<style") else {
+            break;
+        };
         let a = pos + st;
         let Some(open) = low[a..].find('>') else {
             break;
@@ -556,10 +588,21 @@ fn parse_css(html: &str, source_path: &Path) -> Vec<Rule> {
         };
         let css = &html[b..b + end];
         append_css_rules(css, &mut out);
-        pos = b + end + 8;
+        pos = low[b + end..]
+            .find('>')
+            .map(|g| b + end + g + 1)
+            .unwrap_or(low.len());
     }
+    let base_dir = source_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()
+        .ok();
     let mut pos = 0;
-    while let Some(st) = low[pos..].find("<link") {
+    while pos < low.len() {
+        let Some(st) = low[pos..].find("<link") else {
+            break;
+        };
         let a = pos + st;
         let Some(end) = low[a..].find('>') else {
             break;
@@ -572,12 +615,41 @@ fn parse_css(html: &str, source_path: &Path) -> Vec<Rule> {
             .unwrap_or("");
         if rel.eq_ignore_ascii_case("stylesheet") {
             if let Some((_, href)) = attrs.iter().find(|(k, _)| k == "href") {
-                let css_path = source_path
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join(href);
-                if let Ok(css) = std::fs::read_to_string(css_path) {
-                    append_css_rules(&css, &mut out);
+                let h = href.trim();
+                let restrict_css = BLOCK_EXTERNAL_CSS.load(Ordering::Relaxed);
+                let safe_rel = if restrict_css {
+                    !h.is_empty()
+                        && !h.starts_with('/')
+                        && !h.starts_with('\\')
+                        && !h.contains("://")
+                        && !h.starts_with("data:")
+                        && !Path::new(h).is_absolute()
+                        && !Path::new(h).components().any(|c| {
+                            matches!(
+                                c,
+                                std::path::Component::ParentDir
+                                    | std::path::Component::Prefix(_)
+                                    | std::path::Component::RootDir
+                            )
+                        })
+                } else {
+                    !h.is_empty() && !h.contains("://") && !h.starts_with("data:")
+                };
+                if safe_rel {
+                    if let Some(ref root) = base_dir {
+                        let candidate = root.join(h);
+                        if restrict_css {
+                            if let Ok(canon) = candidate.canonicalize() {
+                                if canon.starts_with(root) {
+                                    if let Ok(css) = std::fs::read_to_string(canon) {
+                                        append_css_rules(&css, &mut out);
+                                    }
+                                }
+                            }
+                        } else if let Ok(css) = std::fs::read_to_string(candidate) {
+                            append_css_rules(&css, &mut out);
+                        }
+                    }
                 }
             }
         }
@@ -675,6 +747,9 @@ fn parse_px(v: &str) -> Option<f32> {
 }
 fn parse_color(v: &str) -> Option<Color32> {
     let v = v.trim().to_lowercase();
+    if v == "transparent" {
+        return Some(Color32::TRANSPARENT);
+    }
     let names = [
         ("black", 0, 0, 0),
         ("white", 255, 255, 255),
@@ -683,7 +758,6 @@ fn parse_color(v: &str) -> Option<Color32> {
         ("green", 30, 145, 75),
         ("gray", 128, 128, 128),
         ("grey", 128, 128, 128),
-        ("transparent", 0, 0, 0),
     ];
     if let Some((_, r, g, b)) = names.iter().find(|(n, _, _, _)| *n == v) {
         return Some(Color32::from_rgb(*r, *g, *b));
@@ -707,11 +781,11 @@ fn parse_color(v: &str) -> Option<Color32> {
 }
 fn decode_entities(s: &str) -> String {
     s.replace("&nbsp;", " ")
-        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
+        .replace("&amp;", "&")
 }
 
 fn collect_text(node: &Node) -> String {

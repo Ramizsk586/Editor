@@ -252,7 +252,7 @@ fn build_edit_preview_animation(old: &str, new: &str) -> (Vec<EditAnimFrame>, us
             first_changed = Some(i);
         }
     }
-    let first_changed_line = first_changed.unwrap_or(0);
+    let first_changed_line = first_changed.unwrap_or_else(|| total.saturating_sub(1));
     if first_changed.is_none() && old_lines.len() == new_lines.len() {
         return (Vec::new(), 0);
     }
@@ -451,7 +451,7 @@ impl Default for EditorApp {
             problems_filter: String::new(),
             right_tabs: vec![DockTab::Console, DockTab::Terminal, DockTab::Agent],
             right_active_tab: DockTab::Console,
-            bottom_tabs: vec![DockTab::Problems, DockTab::Terminal],
+            bottom_tabs: vec![DockTab::Problems],
             bottom_active_tab: DockTab::Problems,
             dragging_dock_tab: None,
             right_panel_rect: Rect::NOTHING,
@@ -664,11 +664,25 @@ fn find_matching_bracket(text: &str, cursor_char: usize) -> Option<(usize, usize
 }
 
 fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    copy_dir_all_inner(src, dst, 0)
+}
+
+fn copy_dir_all_inner(src: &Path, dst: &Path, depth: usize) -> std::io::Result<()> {
+    if depth > 64 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Directory nesting too deep (possible cycle)",
+        ));
+    }
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            copy_dir_all(&entry.path(), &dst.join(entry.file_name()))?;
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            copy_dir_all_inner(&entry.path(), &dst.join(entry.file_name()), depth + 1)?;
         } else {
             fs::copy(entry.path(), dst.join(entry.file_name()))?;
         }
@@ -944,7 +958,12 @@ fn rx_match_here(
     ci: usize,
     anchor_end: bool,
     case_sensitive: bool,
+    steps: &mut usize,
 ) -> Option<usize> {
+    if *steps == 0 {
+        return None;
+    }
+    *steps -= 1;
     if toks.is_empty() {
         return if !anchor_end || ci == chars.len() || chars[ci] == '\n' {
             Some(ci)
@@ -962,7 +981,11 @@ fn rx_match_here(
                 k += 1;
             }
             for step in (min..=k).rev() {
-                if let Some(end) = rx_match_here(rest, chars, ci + step, anchor_end, case_sensitive)
+                if *steps == 0 {
+                    return None;
+                }
+                if let Some(end) =
+                    rx_match_here(rest, chars, ci + step, anchor_end, case_sensitive, steps)
                 {
                     return Some(end);
                 }
@@ -971,15 +994,17 @@ fn rx_match_here(
         }
         b'?' => {
             if ci < chars.len() && rx_tok_matches(tok, chars[ci], case_sensitive) {
-                if let Some(end) = rx_match_here(rest, chars, ci + 1, anchor_end, case_sensitive) {
+                if let Some(end) =
+                    rx_match_here(rest, chars, ci + 1, anchor_end, case_sensitive, steps)
+                {
                     return Some(end);
                 }
             }
-            rx_match_here(rest, chars, ci, anchor_end, case_sensitive)
+            rx_match_here(rest, chars, ci, anchor_end, case_sensitive, steps)
         }
         _ => {
             if ci < chars.len() && rx_tok_matches(tok, chars[ci], case_sensitive) {
-                rx_match_here(rest, chars, ci + 1, anchor_end, case_sensitive)
+                rx_match_here(rest, chars, ci + 1, anchor_end, case_sensitive, steps)
             } else {
                 None
             }
@@ -1008,11 +1033,14 @@ fn find_matches_in_text(
         if toks.is_empty() {
             return Vec::new();
         }
+        let mut budget: usize = 200_000;
         let mut i = 0;
-        while i < chars.len() {
+        while i < chars.len() && budget > 0 {
             let at_line_start = i == 0 || chars[i - 1] == '\n';
             if !anchor_start || at_line_start {
-                if let Some(end) = rx_match_here(&toks, &chars, i, anchor_end, case_sensitive) {
+                if let Some(end) =
+                    rx_match_here(&toks, &chars, i, anchor_end, case_sensitive, &mut budget)
+                {
                     if end > i {
                         let word_ok = !whole_word
                             || ((i == 0 || !is_word(chars[i - 1]))
@@ -1056,7 +1084,7 @@ fn find_matches_in_text(
             if case_sensitive {
                 a == b
             } else {
-                a.to_ascii_lowercase() == b
+                a.to_lowercase().next().unwrap_or(a) == b
             }
         });
         if hit {
@@ -1231,6 +1259,7 @@ impl EditorApp {
         self.sidebar_open = false;
         self.terminal.open = false;
         self.problems_panel_open = false;
+        self.coder_pty.active = false;
     }
 
     fn ensure_dir_loaded(&mut self, dir: &Path) {
@@ -1302,7 +1331,7 @@ impl EditorApp {
                 {
                     if out.status.success() {
                         for line in String::from_utf8_lossy(&out.stdout).lines() {
-                            if line.len() >= 4 {
+                            if line.len() >= 4 && line.is_char_boundary(2) && line.is_char_boundary(3) {
                                 let raw_code = line[..2].trim();
                                 let code = if raw_code == "??" {
                                     "U".to_string()
@@ -1773,67 +1802,101 @@ impl EditorApp {
         }
 
         if let Some(rx) = &self.search_rx {
-            if let Ok(results) = rx.try_recv() {
-                self.search_results = results;
-                self.search_busy = false;
-                self.search_rx = None;
+            match rx.try_recv() {
+                Ok(results) => {
+                    self.search_results = results;
+                    self.search_busy = false;
+                    self.search_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.search_busy = false;
+                    self.search_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
         if let Some(rx) = &self.git.rx {
-            if let Ok(res) = rx.try_recv() {
-                self.git.has_repo = res.has_repo;
-                self.git.branch = res.branch;
-                self.git.entries = res.entries;
-                self.git.commits = res.commits;
-                self.git.busy = false;
-                self.git.rx = None;
-                // Re-query HEAD baseline for open tabs after git refresh (e.g. commit/pull/reset)
-                ctx.data_mut(|d| d.remove::<HashSet<PathBuf>>(Id::new("git_base_queried_paths")));
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.git.has_repo = res.has_repo;
+                    self.git.branch = res.branch;
+                    self.git.entries = res.entries;
+                    self.git.commits = res.commits;
+                    self.git.busy = false;
+                    self.git.rx = None;
+                    // Re-query HEAD baseline for open tabs after git refresh (e.g. commit/pull/reset)
+                    ctx.data_mut(|d| d.remove::<HashSet<PathBuf>>(Id::new("git_base_queried_paths")));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.git.busy = false;
+                    self.git.rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
         if let Some(rx) = &self.diff_rx {
-            if let Ok(dv) = rx.try_recv() {
-                self.settings_open = false;
-                self.diff_view = Some(dv);
-                self.diff_rx = None;
+            match rx.try_recv() {
+                Ok(dv) => {
+                    self.settings_open = false;
+                    self.diff_view = Some(dv);
+                    self.diff_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.diff_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
         let mut git_refresh_after = false;
         if let Some(rx) = &self.git.action_rx {
-            if let Ok((msg, _ok)) = rx.try_recv() {
-                self.git.busy = false;
-                self.git.action_rx = None;
-                self.show_toast(msg);
-                git_refresh_after = true;
+            match rx.try_recv() {
+                Ok((msg, _ok)) => {
+                    self.git.busy = false;
+                    self.git.action_rx = None;
+                    self.show_toast(msg);
+                    git_refresh_after = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.git.busy = false;
+                    self.git.action_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
         if git_refresh_after {
             self.refresh_git(ctx);
         }
         if let Some(rx) = &self.git.ai_gen_rx {
-            if let Ok(res) = rx.try_recv() {
-                match res {
-                    Ok(msg) => {
-                        self.git.commit_msg = msg;
-                        // Force immediate cursor/scroll reset and repaint so the generated
-                        // message appears in the commit box on the very same frame.
-                        let commit_box_id = Id::new("git_commit_msg_box");
-                        let mut st =
-                            egui::TextEdit::load_state(ctx, commit_box_id).unwrap_or_default();
-                        let end_c = self.git.commit_msg.chars().count();
-                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
-                            egui::text::CCursor::new(end_c),
-                        )));
-                        st.store(ctx, commit_box_id);
-                        ctx.request_repaint();
+            match rx.try_recv() {
+                Ok(res) => {
+                    match res {
+                        Ok(msg) => {
+                            self.git.commit_msg = msg;
+                            // Force immediate cursor/scroll reset and repaint so the generated
+                            // message appears in the commit box on the very same frame.
+                            let commit_box_id = Id::new("git_commit_msg_box");
+                            let mut st =
+                                egui::TextEdit::load_state(ctx, commit_box_id).unwrap_or_default();
+                            let end_c = self.git.commit_msg.chars().count();
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                                egui::text::CCursor::new(end_c),
+                            )));
+                            st.store(ctx, commit_box_id);
+                            ctx.request_repaint();
+                        }
+                        Err(err) => {
+                            self.show_toast(err);
+                            ctx.request_repaint();
+                        }
                     }
-                    Err(err) => {
-                        self.show_toast(err);
-                        ctx.request_repaint();
-                    }
+                    self.git.ai_generating = false;
+                    self.git.ai_gen_rx = None;
                 }
-                self.git.ai_generating = false;
-                self.git.ai_gen_rx = None;
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.git.ai_generating = false;
+                    self.git.ai_gen_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
         if let Some((_, t)) = &self.toast_msg {
@@ -1845,16 +1908,26 @@ impl EditorApp {
         if let Some(rx) = &self.project_files_rx {
             let mut finished = false;
             let mut got_any = false;
-            while let Ok((scan_root, mut batch, is_done)) = rx.try_recv() {
-                if self.root_folder.as_ref() == Some(&scan_root) {
-                    if !batch.is_empty() {
-                        self.project_files_cache.append(&mut batch);
-                        got_any = true;
+            loop {
+                match rx.try_recv() {
+                    Ok((scan_root, mut batch, is_done)) => {
+                        if self.root_folder.as_ref() == Some(&scan_root) {
+                            if !batch.is_empty() {
+                                self.project_files_cache.append(&mut batch);
+                                got_any = true;
+                            }
+                            self.project_files_root = Some(scan_root);
+                        }
+                        if is_done {
+                            finished = true;
+                            break;
+                        }
                     }
-                    self.project_files_root = Some(scan_root);
-                }
-                if is_done {
-                    finished = true;
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        finished = true;
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 }
             }
             if finished {
@@ -1866,12 +1939,18 @@ impl EditorApp {
             }
         }
         if let Some(rx) = &self.git_base_rx {
-            if let Ok((p, base)) = rx.try_recv() {
-                if let Some(tab) = self.open_tabs.iter_mut().find(|t| t.path == p) {
-                    tab.git_base = base;
-                    tab.recompute_git_diffs();
+            match rx.try_recv() {
+                Ok((p, base)) => {
+                    if let Some(tab) = self.open_tabs.iter_mut().find(|t| t.path == p) {
+                        tab.git_base = base;
+                        tab.recompute_git_diffs();
+                    }
+                    self.git_base_rx = None;
                 }
-                self.git_base_rx = None;
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.git_base_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
 
@@ -1938,26 +2017,35 @@ impl EditorApp {
             }
         }
 
-        // Auto-refresh Explorer and Source Control sidebars every 300ms so external
-        // file or git changes (by user or AI CLI) show up immediately.
-        if self.root_folder.is_some() {
+        // Auto-refresh the visible sidebar (Explorer or Source Control) while focused
+        // so external changes show up without spawning dozens of git processes while idle.
+        if self.root_folder.is_some()
+            && win_focused
+            && self.sidebar_open
+            && matches!(
+                self.active_tab,
+                ActivityTab::Explorer | ActivityTab::SourceControl
+            )
+        {
             let sr_id = Id::new("last_sidebar_auto_refresh");
+            let interval_ms = if self.active_tab == ActivityTab::SourceControl {
+                2500
+            } else {
+                1500
+            };
             let due = ctx
                 .data(|d| d.get_temp::<Instant>(sr_id))
-                .map(|t| t.elapsed().as_millis() >= 300)
+                .map(|t| t.elapsed().as_millis() >= interval_ms)
                 .unwrap_or(true);
             if due {
                 ctx.data_mut(|d| d.insert_temp(sr_id, Instant::now()));
-                if self.sidebar_open && self.active_tab == ActivityTab::Explorer {
+                if self.active_tab == ActivityTab::Explorer {
                     self.refresh_explorer();
-                } else if self.sidebar_open && self.active_tab == ActivityTab::SourceControl {
-                    self.refresh_git(ctx);
                 } else {
-                    self.refresh_explorer();
                     self.refresh_git(ctx);
                 }
             }
-            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+            ctx.request_repaint_after(std::time::Duration::from_millis(interval_ms as u64));
         }
 
         // External file change detection (live reload when modified by CLI / git)
@@ -2029,8 +2117,11 @@ impl EditorApp {
                 .spawn()
             {
                 if let Some(mut stdin) = child.stdin.take() {
-                    use std::io::Write;
-                    let _ = stdin.write_all(tab.content.as_bytes());
+                    let bytes = tab.content.as_bytes().to_vec();
+                    std::thread::spawn(move || {
+                        use std::io::Write;
+                        let _ = stdin.write_all(&bytes);
+                    });
                 }
                 if let Ok(out) = child.wait_with_output() {
                     if out.status.success() {
@@ -2064,16 +2155,41 @@ impl EditorApp {
         }
     }
 
-    fn save_active_tab(&mut self) {
+    fn save_active_tab(&mut self) -> bool {
         if self.settings.format_on_save {
-            self.format_active_tab();
+            let skip_fmt = self
+                .active_tab_idx
+                .and_then(|i| self.open_tabs.get(i))
+                .is_some_and(|t| self.review_mgr.has_active_review(&t.path));
+            if !skip_fmt {
+                self.format_active_tab();
+            }
         }
         if let Some(idx) = self.active_tab_idx {
             if let Some(tab) = self.open_tabs.get_mut(idx) {
                 let to_write = if let Some(r) = self.review_mgr.get(&tab.path) {
                     r.materialized_disk_content()
                 } else {
-                    tab.content.clone()
+                    let mut txt = tab.content.clone();
+                    if self.settings.trim_trailing_whitespace {
+                        let had_nl = txt.ends_with('\n');
+                        let trimmed: Vec<&str> = txt
+                            .split('\n')
+                            .map(|l| l.trim_end_matches(|c: char| c == ' ' || c == '\t'))
+                            .collect();
+                        txt = trimmed.join("\n");
+                        if had_nl && !txt.ends_with('\n') {
+                            txt.push('\n');
+                        }
+                    }
+                    if self.settings.insert_final_newline && !txt.is_empty() && !txt.ends_with('\n') {
+                        txt.push('\n');
+                    }
+                    if txt != tab.content {
+                        tab.content = txt.clone();
+                        tab.cached_line_count = tab.content.split('\n').count().max(1);
+                    }
+                    txt
                 };
                 if fs::write(&tab.path, &to_write).is_ok() {
                     tab.dirty = false;
@@ -2084,9 +2200,12 @@ impl EditorApp {
                         let _ = fs::remove_file(bp);
                     }
                     tab.recompute_git_diffs();
+                    return true;
                 }
+                return false;
             }
         }
+        false
     }
 
     fn save_all_tabs(&mut self) {
@@ -2145,6 +2264,8 @@ impl EditorApp {
         if let Some(idx) = self.open_tabs.iter().position(|t| t.path == path) {
             self.active_tab_idx = Some(idx);
             self.ai_inline_open = false;
+            self.ai_inline_rx = None;
+            self.ai_inline_loading = false;
             return;
         }
         if let Ok(content) = fs::read_to_string(path) {
@@ -2161,6 +2282,8 @@ impl EditorApp {
             self.open_tabs.push(tab);
             self.active_tab_idx = Some(self.open_tabs.len() - 1);
             self.ai_inline_open = false;
+            self.ai_inline_rx = None;
+            self.ai_inline_loading = false;
         } else {
             self.show_toast("Cannot open binary or unreadable file");
         }
@@ -2331,15 +2454,11 @@ impl EditorApp {
         // Use `\r` only (never `\r\n`) so PowerShell/PSReadLine doesn't receive a stray
         // second newline that prints `>>` after the batch file finishes.
         let cmd = if shell.eq_ignore_ascii_case("cmd") {
-            if file_name.contains(' ') {
-                format!("\"{file_name}\"\r")
-            } else {
-                format!("{file_name}\r")
-            }
-        } else if file_name.contains(' ') {
-            format!("& \"./{file_name}\"\r")
+            let safe = file_name.replace('"', "\"\"");
+            format!("\"{safe}\"\r")
         } else {
-            format!("./{file_name}\r")
+            let safe = file_name.replace('\'', "''");
+            format!("& './{safe}'\r")
         };
         // Queue command + focus so ConPTY spawns cleanly on the rendered Terminal panel
         // instead of crashing on a synchronous write/focus before the widget exists.
@@ -2399,6 +2518,14 @@ impl EditorApp {
         if dest == src {
             return;
         }
+        if src.is_dir() {
+            let canon_src = fs::canonicalize(&src).unwrap_or_else(|_| src.clone());
+            let canon_target = fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf());
+            if canon_target.starts_with(&canon_src) {
+                self.show_toast("Cannot copy or move a folder into itself.");
+                return;
+            }
+        }
         match op {
             ClipboardOp::Cut(_) => {
                 if fs::rename(&src, &dest).is_ok() {
@@ -2454,7 +2581,7 @@ impl EditorApp {
                 ctrl && !shift && i.key_pressed(Key::S),
                 ctrl && !shift && !alt && i.key_pressed(Key::O),
                 ctrl && alt && i.key_pressed(Key::O),
-                ctrl && i.key_pressed(Key::W),
+                ctrl && !shift && i.key_pressed(Key::W),
                 ctrl && i.key_pressed(Key::B),
                 ctrl && shift && i.key_pressed(Key::P),
                 ctrl && shift && i.key_pressed(Key::E),
@@ -2473,8 +2600,11 @@ impl EditorApp {
         });
 
         if ctrl_s {
-            self.save_active_tab();
-            self.show_toast("Saved");
+            if self.save_active_tab() {
+                self.show_toast("Saved");
+            } else {
+                self.show_toast("Failed to save file");
+            }
         }
         if ctrl_o {
             self.open_folder_dialog(ctx);
@@ -2798,7 +2928,9 @@ impl EditorApp {
                                     "   Auto Save"
                                 };
                                 if ui.button(auto_lbl).clicked() {
-                                    self.auto_save = !self.auto_save;
+                                    self.settings.auto_save = !self.settings.auto_save;
+                                    self.auto_save = self.settings.auto_save;
+                                    self.settings.save();
                                     ui.close_menu();
                                 }
                                 ui.separator();
@@ -2869,26 +3001,12 @@ impl EditorApp {
                                 if ui.button("Zoom In").clicked() {
                                     self.settings.font_size =
                                         (self.settings.font_size + 1.0).min(24.0);
-                                    if self.settings_open
-                                        && !self.settings.model_modal_open
-                                        && !self.palette_open
-                                        && ctx.input(|i| i.key_pressed(Key::Escape))
-                                    {
-                                        self.settings_open = false;
-                                    }
                                     self.font_size = self.settings.font_size;
                                     ui.close_menu();
                                 }
                                 if ui.button("Zoom Out").clicked() {
                                     self.settings.font_size =
                                         (self.settings.font_size - 1.0).max(10.0);
-                                    if self.settings_open
-                                        && !self.settings.model_modal_open
-                                        && !self.palette_open
-                                        && ctx.input(|i| i.key_pressed(Key::Escape))
-                                    {
-                                        self.settings_open = false;
-                                    }
                                     self.font_size = self.settings.font_size;
                                     ui.close_menu();
                                 }
@@ -3327,8 +3445,19 @@ impl EditorApp {
                     PendingAction::NewFile(dir) => {
                         let rel = name.replace('\\', "/");
                         let rel = rel.trim_start_matches('/');
+                        let bad_rel = rel.is_empty()
+                            || Path::new(rel).components().any(|c| {
+                                matches!(
+                                    c,
+                                    std::path::Component::ParentDir
+                                        | std::path::Component::Prefix(_)
+                                        | std::path::Component::RootDir
+                                )
+                            });
                         let p = dir.join(rel);
-                        if p.exists() {
+                        if bad_rel {
+                            self.show_toast(format!("Invalid file path '{name}'"));
+                        } else if p.exists() {
                             self.show_toast(format!("'{name}' already exists"));
                         } else {
                             let parent_ok = match p.parent() {
@@ -3359,8 +3488,19 @@ impl EditorApp {
                     PendingAction::NewFolder(dir) => {
                         let rel = name.replace('\\', "/");
                         let rel = rel.trim_start_matches('/');
+                        let bad_rel = rel.is_empty()
+                            || Path::new(rel).components().any(|c| {
+                                matches!(
+                                    c,
+                                    std::path::Component::ParentDir
+                                        | std::path::Component::Prefix(_)
+                                        | std::path::Component::RootDir
+                                )
+                            });
                         let p = dir.join(rel);
-                        if p.exists() {
+                        if bad_rel {
+                            self.show_toast(format!("Invalid folder path '{name}'"));
+                        } else if p.exists() {
                             self.show_toast(format!("'{name}' already exists"));
                         } else if fs::create_dir_all(&p).is_ok() {
                             self.expand_with_ancestors(dir);
@@ -3371,7 +3511,13 @@ impl EditorApp {
                         }
                     }
                     PendingAction::Rename(old) => {
-                        if let Some(parent) = old.parent() {
+                        let bad_rename = name.contains('/')
+                            || name.contains('\\')
+                            || name == "."
+                            || name == "..";
+                        if bad_rename {
+                            self.show_toast(format!("Invalid name '{name}'"));
+                        } else if let Some(parent) = old.parent() {
                             let new_path = parent.join(&name);
                             if new_path != *old {
                                 let case_only = old
@@ -6524,6 +6670,9 @@ impl EditorApp {
                 accent,
                 ai_config: &mut self.settings.ai_config,
                 block_badges: &self.review_mgr.block_badges,
+                workspace_sandbox: self.settings.sec_workspace_sandbox,
+                confirm_shell_cmds: self.settings.sec_confirm_shell_cmds,
+                confirm_recursive_delete: self.settings.sec_confirm_recursive_delete,
             };
             self.agent.draw(ctx, ui, &mut ac);
         }
@@ -6566,12 +6715,8 @@ impl EditorApp {
                             ctx.request_repaint();
                         }
                     } else if let Some(pos) = self.open_tabs.iter().position(|t| t.path == p) {
-                        self.open_tabs.remove(pos);
-                        self.active_tab_idx = if self.open_tabs.is_empty() {
-                            None
-                        } else {
-                            Some(pos.min(self.open_tabs.len() - 1))
-                        };
+                        self.open_tabs[pos].dirty = false;
+                        self.close_tab(pos);
                     }
                     self.dir_cache.clear();
                 }
@@ -7582,6 +7727,8 @@ impl EditorApp {
                 if let Some(idx) = select_idx {
                     self.active_tab_idx = Some(idx);
                     self.ai_inline_open = false;
+                    self.ai_inline_rx = None;
+                    self.ai_inline_loading = false;
                 }
                 if let Some(idx) = close_idx {
                     self.close_tab(idx);
@@ -8254,20 +8401,17 @@ impl EditorApp {
                     self.save_active_tab();
                     if let Some(tab) = self.active_tab_idx.and_then(|i| self.open_tabs.get(i)) {
                         let path = tab.path.clone();
-                        let py_exe = self
-                            .terminal
-                            .activated_env
-                            .as_ref()
-                            .map(|e| e.join("Scripts").join("python.exe"))
-                            .filter(|p| p.is_file())
-                            .map(|p| p.to_string_lossy().to_string())
-                            .unwrap_or_else(|| "python".to_string());
+                        let py_exe = self.resolve_python_exe(Some(&path));
                         self.terminal.open = true;
                         self.terminal.show_problems = false;
-                        self.terminal.run_raw(
-                            ctx,
-                            format!("\"{py_exe}\" -m pytest \"{}\" -v", path.display()),
-                        );
+                        let cmd = if self.settings.term_shell.eq_ignore_ascii_case("cmd") {
+                            format!("\"{py_exe}\" -m pytest \"{}\" -v", path.display())
+                        } else {
+                            let py_q = py_exe.replace('\'', "''");
+                            let path_q = path.display().to_string().replace('\'', "''");
+                            format!("& '{py_q}' -m pytest '{path_q}' -v")
+                        };
+                        self.terminal.run_raw(ctx, cmd);
                     }
                 }
 
@@ -9916,8 +10060,9 @@ impl EditorApp {
                                 // Floating File-Type-Aware Autocomplete Bar (all languages)
                                 if output.response.has_focus() && !ac_esc_pressed {
                                     let prefix_start = before
-                                        .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
-                                        .map(|i| i + 1)
+                                        .char_indices()
+                                        .rfind(|&(_, c)| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                                        .map(|(i, c)| i + c.len_utf8())
                                         .unwrap_or(0);
                                     // Keep `-` only inside CSS/HTML/Lisp-like files
                                     let active_lang = syntax::detect_language(&tab.path);
@@ -9929,8 +10074,9 @@ impl EditorApp {
                                         prefix_start
                                     } else {
                                         before
-                                            .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                                            .map(|i| i + 1)
+                                            .char_indices()
+                                            .rfind(|&(_, c)| !c.is_ascii_alphanumeric() && c != '_')
+                                            .map(|(i, c)| i + c.len_utf8())
                                             .unwrap_or(0)
                                     };
                                     let prefix = &before[prefix_start..];
@@ -10928,8 +11074,14 @@ impl EditorApp {
                 }
                 "open_folder" => self.open_folder_dialog(ctx),
                 "open_file" => self.open_file_dialog(),
-                "save" => self.save_active_tab(),
-                "toggle_autosave" => self.auto_save = !self.auto_save,
+                "save" => {
+                    let _ = self.save_active_tab();
+                }
+                "toggle_autosave" => {
+                    self.settings.auto_save = !self.settings.auto_save;
+                    self.auto_save = self.settings.auto_save;
+                    self.settings.save();
+                }
                 "toggle_sidebar" => self.sidebar_open = !self.sidebar_open,
                 "toggle_terminal" => self.terminal.open = !self.terminal.open,
                 "create_env" => {
@@ -11545,15 +11697,17 @@ impl eframe::App for EditorApp {
         let theme_key = (
             is_light,
             self.settings.color_theme_idx,
+            self.settings.light_theme_idx,
             self.settings.accent_idx,
         );
-        let prev_theme_key =
-            ctx.data(|d| d.get_temp::<(bool, usize, usize)>(Id::new("applied_theme_key")));
+        let prev_theme_key = ctx
+            .data(|d| d.get_temp::<(bool, usize, usize, usize)>(Id::new("applied_theme_key")));
         if prev_theme_key != Some(theme_key) {
-            theme::apply_theme_variant(
+            theme::apply_theme_variant_ex(
                 ctx,
                 is_light,
                 self.settings.color_theme_idx,
+                self.settings.light_theme_idx,
                 self.settings.accent_color(),
             );
             ctx.data_mut(|d| d.insert_temp(Id::new("applied_theme_key"), theme_key));
@@ -11561,6 +11715,11 @@ impl eframe::App for EditorApp {
                 self.settings.save();
             }
         }
+        super::markdown::set_block_unsafe_urls(self.settings.sec_block_unsafe_urls);
+        super::web_preview::set_security_options(
+            self.settings.sec_block_unsafe_urls,
+            self.settings.sec_block_external_css,
+        );
         self.terminal.shell = self.settings.term_shell.clone();
         self.poll_background(ctx);
         self.handle_global_shortcuts(ctx);
@@ -11981,12 +12140,8 @@ impl EditorApp {
             if r.should_delete_file_on_disk() {
                 let _ = fs::remove_file(&r.path);
                 if let Some(pos) = self.open_tabs.iter().position(|t| t.path == r.path) {
-                    self.open_tabs.remove(pos);
-                    self.active_tab_idx = if self.open_tabs.is_empty() {
-                        None
-                    } else {
-                        Some(pos.min(self.open_tabs.len() - 1))
-                    };
+                    self.open_tabs[pos].dirty = false;
+                    self.close_tab(pos);
                 }
                 self.dir_cache.clear();
                 self.show_toast("Deleted file after review approval.");
@@ -12043,7 +12198,8 @@ impl EditorApp {
                 None => {
                     let _ = fs::remove_file(&p);
                     if let Some(tp) = self.open_tabs.iter().position(|t| t.path == p) {
-                        self.open_tabs.remove(tp);
+                        self.open_tabs[tp].dirty = false;
+                        self.close_tab(tp);
                     }
                 }
             }
@@ -12092,7 +12248,14 @@ impl EditorApp {
 
         // Single Ctrl+Z undoes a whole AI apply!
         let ctrl_z = ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command) && !i.modifiers.shift && i.key_pressed(Key::Z));
-        if ctrl_z && (has_review || self.last_ai_undo_tab.as_ref() == Some(&active_path)) {
+        if ctrl_z
+            && (has_review || self.last_ai_undo_tab.as_ref() == Some(&active_path))
+            && self
+                .review_mgr
+                .undo_stack
+                .last()
+                .is_some_and(|e| e.files.iter().any(|(p, _)| p == &active_path))
+        {
             if let Some(entry) = self.review_mgr.undo_stack.pop() {
                 for (p, orig_opt) in entry.files {
                     self.review_mgr.reviews.retain(|r| r.path != p);
@@ -12142,7 +12305,7 @@ fn find_tool_on_path(tool: &str) -> bool {
     false
 }
 
-fn build_run_command_for_file(path: &Path) -> Option<Result<String, String>> {
+fn build_run_command_for_file(path: &Path, shell: &str) -> Option<Result<String, String>> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     let p_str = path.to_string_lossy();
     let stem = path.file_stem()?.to_string_lossy();
@@ -12153,47 +12316,84 @@ fn build_run_command_for_file(path: &Path) -> Option<Result<String, String>> {
         stem.to_string()
     });
     let out_str = out_exe.to_string_lossy();
+    let is_cmd = shell.eq_ignore_ascii_case("cmd");
+    let q = |s: &str| {
+        if is_cmd {
+            format!("\"{}\"", s.replace('"', "\"\""))
+        } else {
+            format!("'{}'", s.replace('\'', "''"))
+        }
+    };
+    let chain = |build: String, run: String| -> String {
+        if is_cmd {
+            format!("{build} && {run}\r")
+        } else {
+            format!("{build}; if ($LASTEXITCODE -eq 0) {{ {run} }}\r")
+        }
+    };
+    let run_exe = |exe: &str| {
+        if is_cmd {
+            q(exe)
+        } else {
+            format!("& {}", q(exe))
+        }
+    };
 
     let cmd = match ext.as_str() {
         "c" => {
             if find_tool_on_path("gcc") {
-                Ok(format!("gcc \"{p_str}\" -o \"{out_str}\" && \"{out_str}\""))
+                Ok(chain(
+                    format!("gcc {} -o {}", q(&p_str), q(&out_str)),
+                    run_exe(&out_str),
+                ))
             } else if find_tool_on_path("clang") {
-                Ok(format!("clang \"{p_str}\" -o \"{out_str}\" && \"{out_str}\""))
+                Ok(chain(
+                    format!("clang {} -o {}", q(&p_str), q(&out_str)),
+                    run_exe(&out_str),
+                ))
             } else {
                 Err("No C compiler found on PATH (install gcc / MinGW-w64 or clang).".to_string())
             }
         }
         "cpp" | "cc" | "cxx" => {
             if find_tool_on_path("g++") {
-                Ok(format!("g++ \"{p_str}\" -o \"{out_str}\" && \"{out_str}\""))
+                Ok(chain(
+                    format!("g++ {} -o {}", q(&p_str), q(&out_str)),
+                    run_exe(&out_str),
+                ))
             } else if find_tool_on_path("clang++") {
-                Ok(format!("clang++ \"{p_str}\" -o \"{out_str}\" && \"{out_str}\""))
+                Ok(chain(
+                    format!("clang++ {} -o {}", q(&p_str), q(&out_str)),
+                    run_exe(&out_str),
+                ))
             } else {
                 Err("No C++ compiler found on PATH (install g++ / MinGW-w64 or clang++).".to_string())
             }
         }
         "rs" => {
             if parent.join("Cargo.toml").is_file() && find_tool_on_path("cargo") {
-                Ok("cargo run".to_string())
+                Ok("cargo run\r".to_string())
             } else if find_tool_on_path("rustc") {
-                Ok(format!("rustc \"{p_str}\" -o \"{out_str}\" && \"{out_str}\""))
+                Ok(chain(
+                    format!("rustc {} -o {}", q(&p_str), q(&out_str)),
+                    run_exe(&out_str),
+                ))
             } else {
                 Err("No Rust toolchain found on PATH (install rustup / cargo / rustc).".to_string())
             }
         }
         "go" => {
             if find_tool_on_path("go") {
-                Ok(format!("go run \"{p_str}\""))
+                Ok(format!("go run {}\r", q(&p_str)))
             } else {
                 Err("Go compiler not found on PATH.".to_string())
             }
         }
         "java" => {
             if find_tool_on_path("javac") && find_tool_on_path("java") {
-                Ok(format!(
-                    "javac \"{p_str}\" && java -cp \"{}\" \"{stem}\"",
-                    parent.to_string_lossy()
+                Ok(chain(
+                    format!("javac {}", q(&p_str)),
+                    format!("java -cp {} {}", q(&parent.to_string_lossy()), q(&stem)),
                 ))
             } else {
                 Err("JDK (javac/java) not found on PATH.".to_string())
@@ -12201,14 +12401,14 @@ fn build_run_command_for_file(path: &Path) -> Option<Result<String, String>> {
         }
         "js" | "mjs" => {
             if find_tool_on_path("node") {
-                Ok(format!("node \"{p_str}\""))
+                Ok(format!("node {}\r", q(&p_str)))
             } else {
                 Err("Node.js not found on PATH.".to_string())
             }
         }
         "ts" => {
             if find_tool_on_path("npx") {
-                Ok(format!("npx ts-node \"{p_str}\""))
+                Ok(format!("npx ts-node {}\r", q(&p_str)))
             } else {
                 Err("Node.js / npx not found on PATH.".to_string())
             }
@@ -12227,7 +12427,7 @@ impl EditorApp {
         else {
             return;
         };
-        let Some(result) = build_run_command_for_file(&path) else {
+        let Some(result) = build_run_command_for_file(&path, &self.settings.term_shell) else {
             self.show_toast("No build/run toolchain configured for this file type.");
             return;
         };

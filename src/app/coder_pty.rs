@@ -1,7 +1,8 @@
 use eframe::egui::{self, Color32, FontId, Id, Key, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -13,6 +14,9 @@ pub struct CoderPty {
     writer: Option<Box<dyn Write + Send>>,
     master: Option<Box<dyn MasterPty + Send>>,
     child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+    exited: Arc<AtomicBool>,
+    active_cwd: Option<PathBuf>,
+    active_shell: String,
     pub status_error: Option<String>,
     pending_cmd: Option<String>,
     pending_focus: bool,
@@ -29,11 +33,20 @@ impl Default for CoderPty {
             writer: None,
             master: None,
             child: None,
+            exited: Arc::new(AtomicBool::new(false)),
+            active_cwd: None,
+            active_shell: String::new(),
             status_error: None,
             pending_cmd: None,
             pending_focus: false,
             started_at: None,
         }
+    }
+}
+
+impl Drop for CoderPty {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -80,7 +93,7 @@ impl CoderPty {
         cmd.env("COLORTERM", "truecolor");
         cmd.env("WT_SESSION", "1");
 
-        let child = match pair.slave.spawn_command(cmd) {
+        let mut child = match pair.slave.spawn_command(cmd) {
             Ok(c) => c,
             Err(e) => {
                 self.status_error = Some(format!("Failed to spawn {shell_exe}: {e}"));
@@ -92,6 +105,8 @@ impl CoderPty {
         let mut reader = match pair.master.try_clone_reader() {
             Ok(r) => r,
             Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
                 self.status_error = Some(format!("Failed to clone PTY reader: {e}"));
                 return;
             }
@@ -99,6 +114,8 @@ impl CoderPty {
         let writer = match pair.master.take_writer() {
             Ok(w) => w,
             Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
                 self.status_error = Some(format!("Failed to take PTY writer: {e}"));
                 return;
             }
@@ -106,6 +123,8 @@ impl CoderPty {
 
         let parser = Arc::new(Mutex::new(vt100::Parser::new(size.rows, size.cols, 1000)));
         let parser_clone = Arc::clone(&parser);
+        let exited = Arc::new(AtomicBool::new(false));
+        let exited_clone = Arc::clone(&exited);
         let ctx_clone = ctx.clone();
 
         thread::spawn(move || {
@@ -121,12 +140,17 @@ impl CoderPty {
                     }
                 }
             }
+            exited_clone.store(true, Ordering::Release);
+            ctx_clone.request_repaint();
         });
 
         self.parser = parser;
         self.writer = Some(writer);
         self.master = Some(pair.master);
         self.child = Some(child);
+        self.exited = exited;
+        self.active_cwd = Some(safe_cwd);
+        self.active_shell = shell.to_string();
         self.started_at = Some(std::time::Instant::now());
     }
 
@@ -134,8 +158,11 @@ impl CoderPty {
         self.writer = None;
         self.master = None;
         self.started_at = None;
+        self.active_cwd = None;
+        self.active_shell.clear();
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
+            let _ = c.wait();
         }
     }
 
@@ -152,18 +179,22 @@ impl CoderPty {
         if cols == self.cols && rows == self.rows {
             return;
         }
-        self.cols = cols;
-        self.rows = rows;
-        if let Ok(mut p) = self.parser.lock() {
-            p.set_size(rows, cols);
-        }
         if let Some(m) = self.master.as_ref() {
-            let _ = m.resize(PtySize {
+            if m.resize(PtySize {
                 rows,
                 cols,
                 pixel_width: 0,
                 pixel_height: 0,
-            });
+            })
+            .is_err()
+            {
+                return;
+            }
+        }
+        self.cols = cols;
+        self.rows = rows;
+        if let Ok(mut p) = self.parser.lock() {
+            p.set_size(rows, cols);
         }
     }
 
@@ -228,11 +259,26 @@ impl CoderPty {
 
         let cols = ((avail.x - pad_x * 2.0) / char_w).floor().max(20.0) as u16;
         let rows = ((avail.y - pad_y * 2.0) / row_h).floor().max(6.0) as u16;
-        if self.writer.is_none() {
+        if self.exited.swap(false, Ordering::AcqRel) {
+            self.stop();
+        }
+        let target_cwd = if cwd.is_dir() {
+            cwd.to_path_buf()
+        } else {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        };
+        let needs_restart = self.writer.is_some()
+            && (self.active_shell != shell
+                || (self.pending_cmd.is_some()
+                    && self.active_cwd.as_deref() != Some(target_cwd.as_path())));
+        if needs_restart {
+            self.stop();
+        }
+        if self.writer.is_none() && self.status_error.is_none() {
             self.cols = cols;
             self.rows = rows;
             self.start(ctx, cwd, shell);
-        } else {
+        } else if self.writer.is_some() {
             self.resize_if_needed(cols, rows);
         }
 
@@ -306,7 +352,8 @@ impl CoderPty {
                         }
                         egui::Event::Paste(s) => {
                             if !s.is_empty() {
-                                to_send.extend_from_slice(s.as_bytes());
+                                let normalized = s.replace("\r\n", "\r").replace('\n', "\r");
+                                to_send.extend_from_slice(normalized.as_bytes());
                             }
                         }
                         egui::Event::Key {

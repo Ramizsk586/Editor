@@ -463,7 +463,7 @@ pub fn draw_editor_review(
                                 actions.push(ReviewUiAction::SkipAnimation);
                             }
                             let stop_btn = egui::Button::new(
-                                RichText::new("Stop").size(11.0).color(Color32::WHITE),
+                                RichText::new("Stop & Reject").size(11.0).color(Color32::WHITE),
                             )
                             .fill(Color32::from_rgb(207, 34, 46))
                             .rounding(Rounding::same(6.0));
@@ -542,8 +542,13 @@ pub fn draw_editor_review(
                                 );
                             }
 
-                            // Checkpoint Restore button (like Cline)
-                            if let Some(cp) = manager.checkpoints.last() {
+                            // Checkpoint Restore button scoped to the currently reviewed file
+                            if let Some(cp) = manager
+                                .checkpoints
+                                .iter()
+                                .rev()
+                                .find(|cp| cp.files.iter().any(|(p, _)| p == &review.path))
+                            {
                                 let cp_btn = egui::Button::new(
                                     RichText::new("Restore").size(10.8).color(pal.text_muted),
                                 )

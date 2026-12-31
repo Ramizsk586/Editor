@@ -8,7 +8,7 @@ A lightweight native desktop code editor for Windows built in Rust with [`eframe
 - **Integrated Terminal & PTY** — Embedded terminal powered by `portable-pty` and `vt100` (`src/app/terminal.rs`, `src/app/coder_pty.rs`).
 - **AI Assistant & Local AI Support** — Built-in agent/tool workflow, diff review & apply UI, and local AI discovery (`src/app/agent.rs`, `src/app/ai.rs`, `src/app/local_ai.rs`, `src/app/review.rs`, `src/app/review_ui.rs`, `src/app/diff.rs`).
 - **Notebooks, Python & Previews** — Support for notebooks, Python integration, Markdown rendering, and web preview (`src/app/notebook.rs`, `src/app/python.rs`, `src/app/markdown.rs`, `src/app/web_preview.rs`).
-- **Configurable Settings & UI** — Side panels, icon set, and customizable editor settings (`src/app/settings.rs`, `src/app/icons.rs`).
+- **Configurable Settings, Themes & Security** — 8 dark themes + 3 light themes, 10 accent colors, dynamic Light/Dark theming, interface density, polished grouped tabs, and a **Security & Privacy** center with workspace sandboxing, shell/delete confirmations, URL/CSS preview restrictions, API key masking, and session-only key storage (`src/app/settings.rs`, `src/app/theme.rs`, `src/app/icons.rs`).
 
 ## Prerequisites
 

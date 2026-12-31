@@ -1,9 +1,9 @@
 use super::python::silent_command;
 use super::syntax;
 use eframe::egui;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -25,7 +25,7 @@ pub struct Diagnostic {
 pub struct DiagnosticsState {
     pub items: Vec<Diagnostic>,
     in_flight_seq: u64,
-    in_flight_rx: Option<Receiver<(u64, PathBuf, Vec<Diagnostic>)>>,
+    in_flight: HashMap<PathBuf, (u64, Receiver<(u64, PathBuf, Vec<Diagnostic>)>)>,
 }
 
 impl Default for DiagnosticsState {
@@ -33,7 +33,7 @@ impl Default for DiagnosticsState {
         Self {
             items: Vec::new(),
             in_flight_seq: 0,
-            in_flight_rx: None,
+            in_flight: HashMap::new(),
         }
     }
 }
@@ -70,18 +70,20 @@ impl DiagnosticsState {
         // Fast instant static checks while real Python AST runs in background
         let instant = fast_static_check(&path, &content);
         self.items.retain(|d| d.path != path);
-        self.items.extend(instant);
+        self.items.extend(instant.iter().cloned());
 
         let (tx, rx) = mpsc::channel();
-        self.in_flight_rx = Some(rx);
+        self.in_flight.insert(path.clone(), (seq, rx));
         let ctx = ctx.clone();
 
         thread::spawn(move || {
-            let mut diags = fast_static_check(&path, &content);
+            let mut diags = instant;
 
             // Real Python AST syntax check (handles every Python 3.x grammar rule accurately!)
-            let script = "import ast, sys\nsrc = sys.stdin.buffer.read().decode('utf-8', 'replace')\ntry:\n    ast.parse(src)\nexcept SyntaxError as e:\n    ln = e.lineno or 1\n    col = e.offset or 1\n    msg = (e.msg or 'SyntaxError').replace('|', '/')\n    print(f'{ln}|{col}|{type(e).__name__}: {msg}')\n";
+            let script = "import ast, sys\nsrc = sys.stdin.buffer.read().decode('utf-8', 'replace')\ntry:\n    ast.parse(src)\nexcept (SyntaxError, ValueError) as e:\n    ln = getattr(e, 'lineno', None) or 1\n    col = getattr(e, 'offset', None) or 1\n    raw_msg = getattr(e, 'msg', None) or str(e) or 'SyntaxError'\n    msg = ' '.join(raw_msg.splitlines()).replace('|', '/')\n    print(f'{ln}|{col}|{type(e).__name__}: {msg}')\n";
             if let Ok(mut child) = silent_command(&py_exe)
+                .env("PYTHONUTF8", "1")
+                .env("PYTHONIOENCODING", "utf-8")
                 .args(["-c", script])
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
@@ -89,8 +91,11 @@ impl DiagnosticsState {
                 .spawn()
             {
                 if let Some(mut stdin) = child.stdin.take() {
-                    use std::io::Write;
-                    let _ = stdin.write_all(content.as_bytes());
+                    let bytes = content.into_bytes();
+                    thread::spawn(move || {
+                        use std::io::Write;
+                        let _ = stdin.write_all(&bytes);
+                    });
                 }
                 if let Ok(out) = child.wait_with_output() {
                     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -131,18 +136,33 @@ impl DiagnosticsState {
     }
 
     pub fn poll(&mut self) {
-        if let Some(rx) = &self.in_flight_rx {
-            if let Ok((seq, path, diags)) = rx.try_recv() {
-                if seq == self.in_flight_seq {
-                    self.items.retain(|d| d.path != path);
-                    self.items.extend(diags);
-                    self.in_flight_rx = None;
+        let mut completed = Vec::new();
+        let mut remove_keys = Vec::new();
+        for (key, (expected_seq, rx)) in &self.in_flight {
+            match rx.try_recv() {
+                Ok((seq, path, diags)) => {
+                    if seq == *expected_seq {
+                        completed.push((path, diags));
+                    }
+                    remove_keys.push(key.clone());
                 }
+                Err(TryRecvError::Disconnected) => {
+                    remove_keys.push(key.clone());
+                }
+                Err(TryRecvError::Empty) => {}
             }
+        }
+        for key in remove_keys {
+            self.in_flight.remove(&key);
+        }
+        for (path, diags) in completed {
+            self.items.retain(|d| d.path != path);
+            self.items.extend(diags);
         }
     }
 
     pub fn clear_path(&mut self, path: &PathBuf) {
+        self.in_flight.remove(path);
         self.items.retain(|d| &d.path != path);
     }
 }

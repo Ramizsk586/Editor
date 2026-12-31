@@ -4,6 +4,13 @@ use eframe::egui::{
     Vec2,
 };
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static BLOCK_UNSAFE_URLS: AtomicBool = AtomicBool::new(true);
+
+pub fn set_block_unsafe_urls(block: bool) {
+    BLOCK_UNSAFE_URLS.store(block, Ordering::Relaxed);
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum MdViewMode {
@@ -97,6 +104,11 @@ fn append_inline(
     let _ = bold_base;
 
     let mut plain_start = 0;
+    let mut no_code_after: Option<usize> = None;
+    let mut no_link_after: Option<usize> = None;
+    let mut no_bold_after: Option<usize> = None;
+    let mut no_strike_after: Option<usize> = None;
+    let mut no_italic_after: Option<usize> = None;
     let flush_plain = |job: &mut LayoutJob, start: usize, end: usize| {
         if end > start {
             job.append(
@@ -109,7 +121,7 @@ fn append_inline(
 
     while i < len {
         // Inline code: `...`
-        if bytes[i] == b'`' {
+        if bytes[i] == b'`' && no_code_after.is_none_or(|p| i < p) {
             if let Some(rel_end) = text[i + 1..].find('`') {
                 flush_plain(job, plain_start, i);
                 let code = &text[i + 1..i + 1 + rel_end];
@@ -131,10 +143,12 @@ fn append_inline(
                 i += rel_end + 2;
                 plain_start = i;
                 continue;
+            } else {
+                no_code_after = Some(i);
             }
         }
         // Link: [label](url)
-        if bytes[i] == b'[' {
+        if bytes[i] == b'[' && no_link_after.is_none_or(|p| i < p) {
             if let Some(rb) = text[i + 1..].find("](") {
                 let url_start = i + 1 + rb + 2;
                 if let Some(rp) = text[url_start..].find(')') {
@@ -148,11 +162,15 @@ fn append_inline(
                     i = url_start + rp + 1;
                     plain_start = i;
                     continue;
+                } else {
+                    no_link_after = Some(i);
                 }
+            } else {
+                no_link_after = Some(i);
             }
         }
         // Bold: **...**
-        if bytes[i..].starts_with(b"**") {
+        if bytes[i..].starts_with(b"**") && no_bold_after.is_none_or(|p| i < p) {
             if let Some(rel_end) = text[i + 2..].find("**") {
                 if rel_end > 0 {
                     flush_plain(job, plain_start, i);
@@ -173,10 +191,12 @@ fn append_inline(
                     plain_start = i;
                     continue;
                 }
+            } else {
+                no_bold_after = Some(i);
             }
         }
         // Strikethrough: ~~...~~
-        if bytes[i..].starts_with(b"~~") {
+        if bytes[i..].starts_with(b"~~") && no_strike_after.is_none_or(|p| i < p) {
             if let Some(rel_end) = text[i + 2..].find("~~") {
                 if rel_end > 0 {
                     flush_plain(job, plain_start, i);
@@ -190,12 +210,14 @@ fn append_inline(
                     plain_start = i;
                     continue;
                 }
+            } else {
+                no_strike_after = Some(i);
             }
         }
-        // Italic: *...* or _..._
-        if bytes[i] == b'*' {
+        // Italic: *...*
+        if bytes[i] == b'*' && no_italic_after.is_none_or(|p| i < p) {
             if let Some(rel_end) = text[i + 1..].find('*') {
-                if rel_end > 0 && !text[i + 1..i + 2].starts_with(' ') {
+                if rel_end > 0 && !text[i + 1..].starts_with(' ') {
                     flush_plain(job, plain_start, i);
                     let inner = &text[i + 1..i + 1 + rel_end];
                     job.append(
@@ -207,6 +229,8 @@ fn append_inline(
                     plain_start = i;
                     continue;
                 }
+            } else {
+                no_italic_after = Some(i);
             }
         }
         let ch = text[i..].chars().next().unwrap();
@@ -214,6 +238,14 @@ fn append_inline(
     }
     flush_plain(job, plain_start, len);
     links
+}
+
+fn is_safe_markdown_url(url: &str) -> bool {
+    if !BLOCK_UNSAFE_URLS.load(Ordering::Relaxed) {
+        return true;
+    }
+    let u = url.trim().to_ascii_lowercase();
+    u.starts_with("http://") || u.starts_with("https://") || u.starts_with("mailto:")
 }
 
 fn render_inline(
@@ -231,16 +263,24 @@ fn render_inline(
     );
     let resp = ui.add(egui::Label::new(job).wrap().selectable(true));
     if !links.is_empty() {
-        let tip = links
+        let safe_links: Vec<&(String, String)> = links
             .iter()
-            .map(|(l, u)| format!("{l}: {u}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let resp = resp.on_hover_text(tip);
-        if resp.clicked() {
-            if let Some((_, url)) = links.first() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
+            .filter(|(_, u)| is_safe_markdown_url(u))
+            .collect();
+        if safe_links.len() == 1 {
+            let (l, u) = safe_links[0];
+            let resp = resp.on_hover_text(format!("{l}: {u}"));
+            if resp.clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(u.clone()));
             }
+        } else if safe_links.len() > 1 {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                for (l, u) in safe_links {
+                    let lbl = if l.is_empty() { u.as_str() } else { l.as_str() };
+                    ui.hyperlink_to(egui::RichText::new(lbl).size((size - 1.0).max(9.0)).color(link_color), u);
+                }
+            });
         }
     }
 }
@@ -479,7 +519,7 @@ pub fn draw_markdown_preview(ui: &mut egui::Ui, markdown: &str, base_font_size: 
                                 }
                             }
                             let q_text = q_lines.join("\n");
-                            Frame::none()
+                            let quote_resp = Frame::none()
                                 .fill(quote_bg)
                                 .inner_margin(Margin {
                                     left: 14.0,
@@ -488,12 +528,6 @@ pub fn draw_markdown_preview(ui: &mut egui::Ui, markdown: &str, base_font_size: 
                                     bottom: 6.0,
                                 })
                                 .show(ui, |ui| {
-                                    let r = ui.available_rect_before_wrap();
-                                    let bar = egui::Rect::from_min_max(
-                                        egui::Pos2::new(r.left() - 14.0, r.top() - 6.0),
-                                        egui::Pos2::new(r.left() - 11.0, r.bottom() + 6.0),
-                                    );
-                                    ui.painter().rect_filled(bar, Rounding::same(1.5), link_col);
                                     render_inline(
                                         ui,
                                         &q_text,
@@ -504,6 +538,12 @@ pub fn draw_markdown_preview(ui: &mut egui::Ui, markdown: &str, base_font_size: 
                                         false,
                                     );
                                 });
+                            let qr = quote_resp.response.rect;
+                            let bar = egui::Rect::from_min_max(
+                                egui::Pos2::new(qr.left(), qr.top()),
+                                egui::Pos2::new(qr.left() + 3.0, qr.bottom()),
+                            );
+                            ui.painter().rect_filled(bar, Rounding::same(1.5), link_col);
                             continue;
                         }
 

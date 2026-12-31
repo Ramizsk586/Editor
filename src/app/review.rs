@@ -294,7 +294,7 @@ impl FileReview {
         let had_trailing_nl = if file_kind == FileKind::NewFile {
             prop_norm.ends_with('\n')
         } else {
-            orig_norm.ends_with('\n') || prop_norm.ends_with('\n')
+            orig_norm.ends_with('\n')
         };
 
         let base_lines = split_lines_exact(&orig_norm);
@@ -423,6 +423,7 @@ impl FileReview {
         if self.phase != ReviewPhase::Animating {
             return false;
         }
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         self.anim_total_elapsed += dt;
         if self.anim_total_elapsed >= self.anim_total_budget_secs
             || self.anim_chunk_idx >= self.chunks.len()
@@ -661,6 +662,7 @@ impl FileReview {
         self.pending_delete_on_accept
             && self.phase == ReviewPhase::Resolved
             && self.accepted_count() > 0
+            && self.rejected_count() == 0
             && self.pending_count() == 0
     }
 }
@@ -843,7 +845,7 @@ pub fn merge_proposed_content(original: &str, proposed: &str, is_full_file: bool
             .filter(|l| !l.trim().is_empty() && orig_set.contains(l.trim()))
             .count();
         let prop_nonempty = prop_lines.iter().filter(|l| !l.trim().is_empty()).count().max(1);
-        if shared * 10 >= prop_nonempty * 3 || orig_lines.len() <= 20 {
+        if shared * 10 >= prop_nonempty * 3 {
             return MergeResult::Merged(prop_norm);
         }
     }
@@ -988,15 +990,11 @@ fn merge_with_ellipsis_markers(
         }
         let start = found[0];
         out.extend_from_slice(&orig[orig_cursor..start]);
-        let end = find_region_end(
-            orig,
-            start,
-            &part.iter().map(|s| (*s).to_string()).collect::<Vec<_>>(),
-        );
+        let end = (start + part.len()).min(orig.len());
         for l in &part {
             out.push((*l).to_string());
         }
-        orig_cursor = end.min(orig.len());
+        orig_cursor = end;
     }
     if orig_cursor < orig.len() {
         out.extend_from_slice(&orig[orig_cursor..]);
@@ -1013,30 +1011,72 @@ fn find_region_end(orig: &[String], start: usize, prop: &[String]) -> usize {
     // 1. If proposed has a distinctive last non-empty line, try matching it after `start`.
     let last_prop = prop.iter().rev().find(|l| !l.trim().is_empty()).map(|s| s.trim());
     if let Some(lp) = last_prop {
-        if lp != "}" && lp != "end" && lp != ")" && lp != "]" {
+        if !matches!(
+            lp,
+            "}" | "};" | "});" | ");" | "]," | "end" | ")" | "]" | "return;" | "return None;" | "return None" | "pass"
+        ) && start + 1 < orig.len()
+        {
             let max_search = (start + prop.len() + 25).min(orig.len());
-            if let Some(pos) = orig[start..max_search]
+            if let Some(pos) = orig[start + 1..max_search]
                 .iter()
                 .position(|l| l.trim() == lp)
             {
-                return start + pos + 1;
+                return start + 1 + pos + 1;
             }
         }
     }
 
-    // 2. Brace-depth matching for C/JS/TS/Rust/Java/Go blocks.
+    // 2. Brace-depth matching for C/JS/TS/Rust/Java/Go blocks (ignoring strings & comments).
     let first = orig[start].trim();
     if first.contains('{') || prop.iter().any(|l| l.contains('{')) {
         let mut depth = 0i32;
         let mut seen_open = false;
+        let mut in_block_comment = false;
         for (idx, line) in orig.iter().enumerate().skip(start) {
-            for ch in line.chars() {
-                if ch == '{' {
+            let bytes = line.as_bytes();
+            let mut k = 0usize;
+            let mut in_str: Option<u8> = None;
+            while k < bytes.len() {
+                if in_block_comment {
+                    if k + 1 < bytes.len() && bytes[k] == b'*' && bytes[k + 1] == b'/' {
+                        in_block_comment = false;
+                        k += 2;
+                    } else {
+                        k += 1;
+                    }
+                    continue;
+                }
+                if let Some(q) = in_str {
+                    if bytes[k] == b'\\' {
+                        k += 2;
+                        continue;
+                    }
+                    if bytes[k] == q {
+                        in_str = None;
+                    }
+                    k += 1;
+                    continue;
+                }
+                if k + 1 < bytes.len() && bytes[k] == b'/' && bytes[k + 1] == b'/' {
+                    break;
+                }
+                if k + 1 < bytes.len() && bytes[k] == b'/' && bytes[k + 1] == b'*' {
+                    in_block_comment = true;
+                    k += 2;
+                    continue;
+                }
+                if bytes[k] == b'"' {
+                    in_str = Some(b'"');
+                    k += 1;
+                    continue;
+                }
+                if bytes[k] == b'{' {
                     depth += 1;
                     seen_open = true;
-                } else if ch == '}' {
+                } else if bytes[k] == b'}' {
                     depth -= 1;
                 }
+                k += 1;
             }
             if seen_open && depth <= 0 {
                 return idx + 1;

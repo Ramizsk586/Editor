@@ -42,7 +42,7 @@ impl DiffView {
         } else {
             old_content
                 .split('\n')
-                .map(|s| s.trim_end_matches('\r'))
+                .map(|s| s.strip_suffix('\r').unwrap_or(s))
                 .collect()
         };
         let new_lines: Vec<&str> = if new_content.is_empty() {
@@ -50,7 +50,7 @@ impl DiffView {
         } else {
             new_content
                 .split('\n')
-                .map(|s| s.trim_end_matches('\r'))
+                .map(|s| s.strip_suffix('\r').unwrap_or(s))
                 .collect()
         };
 
@@ -373,6 +373,8 @@ impl DiffView {
                             }
 
                             // Inline char-level highlight on modified lines (like print(A+B) vs print(A-B))
+                            let l_clip = left_r.intersect(ui.clip_rect());
+                            let r_clip = right_r.intersect(ui.clip_rect());
                             if matches!(row.kind, DiffRowKind::Modified) {
                                 if let Some((s, oe, ne)) =
                                     inline_diff_span(&row.old_text, &row.new_text)
@@ -381,7 +383,7 @@ impl DiffView {
                                         let hx =
                                             left_r.left() + gutter_w + 4.0 + s as f32 * glyph_w;
                                         let hw = ((oe - s) as f32 * glyph_w).max(4.0);
-                                        ui.painter().rect_filled(
+                                        ui.painter().with_clip_rect(l_clip).rect_filled(
                                             Rect::from_min_size(
                                                 Pos2::new(hx, left_r.top() + 1.0),
                                                 Vec2::new(hw, line_h - 2.0),
@@ -394,7 +396,7 @@ impl DiffView {
                                         let hx =
                                             right_r.left() + gutter_w + 4.0 + s as f32 * glyph_w;
                                         let hw = ((ne - s) as f32 * glyph_w).max(4.0);
-                                        ui.painter().rect_filled(
+                                        ui.painter().with_clip_rect(r_clip).rect_filled(
                                             Rect::from_min_size(
                                                 Pos2::new(hx, right_r.top() + 1.0),
                                                 Vec2::new(hw, line_h - 2.0),
@@ -408,7 +410,6 @@ impl DiffView {
 
                             // Syntax-highlighted text clipped cleanly per pane
                             let text_y = (rr.center().y - font_size * 0.62).max(rr.top());
-                            let l_clip = left_r.intersect(ui.clip_rect());
                             if !row.old_text.is_empty() {
                                 if has_syntax {
                                     let job = syntax::highlight_code_for(
@@ -436,7 +437,6 @@ impl DiffView {
                                     );
                                 }
                             }
-                            let r_clip = right_r.intersect(ui.clip_rect());
                             if !row.new_text.is_empty() {
                                 if has_syntax {
                                     let job = syntax::highlight_code_for(
@@ -524,13 +524,40 @@ fn build_side_by_side(old: &[&str], new: &[&str]) -> Vec<DiffRow> {
             .collect();
     }
 
-    // Standard LCS alignment (capped for huge files)
-    if m * n > 250_000 {
-        let max_len = m.max(n);
-        let mut rows = Vec::with_capacity(max_len);
+    // Trim common prefix and suffix before LCS so large files with small edits stay accurate.
+    let mut prefix = 0usize;
+    while prefix < m && prefix < n && old[prefix] == new[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix < (m - prefix)
+        && suffix < (n - prefix)
+        && old[m - 1 - suffix] == new[n - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let mid_old = &old[prefix..m - suffix];
+    let mid_new = &new[prefix..n - suffix];
+    let mm = mid_old.len();
+    let nn = mid_new.len();
+
+    let mut rows = Vec::with_capacity(m.max(n));
+    for i in 0..prefix {
+        rows.push(DiffRow {
+            kind: DiffRowKind::Same,
+            old_ln: Some(i + 1),
+            new_ln: Some(i + 1),
+            old_text: old[i].to_string(),
+            new_text: new[i].to_string(),
+        });
+    }
+
+    // Standard LCS alignment (capped for huge changed regions)
+    if mm.saturating_mul(nn) > 250_000 {
+        let max_len = mm.max(nn);
         for i in 0..max_len {
-            let o = old.get(i).copied();
-            let nw = new.get(i).copied();
+            let o = mid_old.get(i).copied();
+            let nw = mid_new.get(i).copied();
             let kind = match (o, nw) {
                 (Some(a), Some(b)) if a == b => DiffRowKind::Same,
                 (Some(_), Some(_)) => DiffRowKind::Modified,
@@ -540,68 +567,78 @@ fn build_side_by_side(old: &[&str], new: &[&str]) -> Vec<DiffRow> {
             };
             rows.push(DiffRow {
                 kind,
-                old_ln: o.map(|_| i + 1),
-                new_ln: nw.map(|_| i + 1),
+                old_ln: o.map(|_| prefix + i + 1),
+                new_ln: nw.map(|_| prefix + i + 1),
                 old_text: o.unwrap_or("").to_string(),
                 new_text: nw.unwrap_or("").to_string(),
             });
         }
-        return rows;
-    }
-
-    let mut dp = vec![vec![0u32; n + 1]; m + 1];
-    for i in (0..m).rev() {
-        for j in (0..n).rev() {
-            dp[i][j] = if old[i] == new[j] {
-                dp[i + 1][j + 1] + 1
+    } else if mm > 0 || nn > 0 {
+        let stride = nn + 1;
+        let mut dp = vec![0u32; (mm + 1) * stride];
+        for i in (0..mm).rev() {
+            for j in (0..nn).rev() {
+                dp[i * stride + j] = if mid_old[i] == mid_new[j] {
+                    dp[(i + 1) * stride + j + 1] + 1
+                } else {
+                    dp[(i + 1) * stride + j].max(dp[i * stride + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < mm || j < nn {
+            if i < mm && j < nn && mid_old[i] == mid_new[j] {
+                rows.push(DiffRow {
+                    kind: DiffRowKind::Same,
+                    old_ln: Some(prefix + i + 1),
+                    new_ln: Some(prefix + j + 1),
+                    old_text: mid_old[i].to_string(),
+                    new_text: mid_new[j].to_string(),
+                });
+                i += 1;
+                j += 1;
+            } else if i < mm && j < nn && dp[(i + 1) * stride + j] == dp[i * stride + j + 1] {
+                rows.push(DiffRow {
+                    kind: DiffRowKind::Modified,
+                    old_ln: Some(prefix + i + 1),
+                    new_ln: Some(prefix + j + 1),
+                    old_text: mid_old[i].to_string(),
+                    new_text: mid_new[j].to_string(),
+                });
+                i += 1;
+                j += 1;
+            } else if i < mm && (j == nn || dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+                rows.push(DiffRow {
+                    kind: DiffRowKind::Removed,
+                    old_ln: Some(prefix + i + 1),
+                    new_ln: None,
+                    old_text: mid_old[i].to_string(),
+                    new_text: String::new(),
+                });
+                i += 1;
             } else {
-                dp[i + 1][j].max(dp[i][j + 1])
-            };
+                rows.push(DiffRow {
+                    kind: DiffRowKind::Added,
+                    old_ln: None,
+                    new_ln: Some(prefix + j + 1),
+                    old_text: String::new(),
+                    new_text: mid_new[j].to_string(),
+                });
+                j += 1;
+            }
         }
     }
 
-    let mut rows = Vec::new();
-    let (mut i, mut j) = (0usize, 0usize);
-    while i < m || j < n {
-        if i < m && j < n && old[i] == new[j] {
-            rows.push(DiffRow {
-                kind: DiffRowKind::Same,
-                old_ln: Some(i + 1),
-                new_ln: Some(j + 1),
-                old_text: old[i].to_string(),
-                new_text: new[j].to_string(),
-            });
-            i += 1;
-            j += 1;
-        } else if i < m && j < n && dp[i + 1][j] == dp[i][j + 1] && old[i] != new[j] {
-            rows.push(DiffRow {
-                kind: DiffRowKind::Modified,
-                old_ln: Some(i + 1),
-                new_ln: Some(j + 1),
-                old_text: old[i].to_string(),
-                new_text: new[j].to_string(),
-            });
-            i += 1;
-            j += 1;
-        } else if i < m && (j == n || dp[i + 1][j] >= dp[i][j + 1]) {
-            rows.push(DiffRow {
-                kind: DiffRowKind::Removed,
-                old_ln: Some(i + 1),
-                new_ln: None,
-                old_text: old[i].to_string(),
-                new_text: String::new(),
-            });
-            i += 1;
-        } else {
-            rows.push(DiffRow {
-                kind: DiffRowKind::Added,
-                old_ln: None,
-                new_ln: Some(j + 1),
-                old_text: String::new(),
-                new_text: new[j].to_string(),
-            });
-            j += 1;
-        }
+    for k in 0..suffix {
+        let oi = m - suffix + k;
+        let ni = n - suffix + k;
+        rows.push(DiffRow {
+            kind: DiffRowKind::Same,
+            old_ln: Some(oi + 1),
+            new_ln: Some(ni + 1),
+            old_text: old[oi].to_string(),
+            new_text: new[ni].to_string(),
+        });
     }
     rows
 }

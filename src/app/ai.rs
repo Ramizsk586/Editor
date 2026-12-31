@@ -2,13 +2,37 @@ use super::python::silent_command;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn unique_temp_nonce() -> String {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{pid}_{ts}_{seq}")
+}
+
+struct TempFileGuard(PathBuf);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn is_http_url(url: &str) -> bool {
+    let u = url.trim().to_ascii_lowercase();
+    u.starts_with("http://") || u.starts_with("https://")
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct AiModel {
@@ -105,6 +129,10 @@ impl AiConfig {
     }
 
     pub fn save(&self) {
+        self.save_with_keys(true);
+    }
+
+    pub fn save_with_keys(&self, persist_keys: bool) {
         let path = Self::config_path();
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
@@ -119,11 +147,12 @@ impl AiConfig {
             if i > 0 {
                 s.push_str(",\n");
             }
+            let stored_key = if persist_keys { m.api_key.as_str() } else { "" };
             s.push_str(&format!(
                 "    {{\"provider\": {}, \"endpoint\": {}, \"api_key\": {}, \"model\": {}, \"api_format\": {}, \"reasoning\": {}, \"images\": {}}}",
                 json_str(&m.provider),
                 json_str(&m.endpoint),
-                json_str(&m.api_key),
+                json_str(stored_key),
                 json_str(&m.model),
                 json_str(&m.api_format),
                 if m.reasoning { "true" } else { "false" },
@@ -131,7 +160,12 @@ impl AiConfig {
             ));
         }
         s.push_str("\n  ]\n}\n");
-        let _ = fs::write(path, s);
+        let tmp_path = path.with_extension("json.tmp");
+        if fs::write(&tmp_path, &s).is_ok() {
+            if fs::rename(&tmp_path, &path).is_err() {
+                let _ = fs::remove_file(&tmp_path);
+            }
+        }
     }
 
     pub fn active_model(&self) -> Option<&AiModel> {
@@ -192,8 +226,8 @@ pub fn collect_git_diff_summary(root: &Path) -> Result<String, String> {
         // Untracked-only files: include short snippets so the AI understands what was added
         let mut snippets = String::new();
         for line in status_txt.lines().take(6) {
-            if line.len() >= 4 && line.starts_with("??") {
-                let rel = line[3..].trim().trim_matches('"');
+            if let Some(rest) = line.strip_prefix("?? ") {
+                let rel = rest.trim().trim_matches('"');
                 let fp = root.join(rel);
                 if let Ok(content) = fs::read_to_string(&fp) {
                     let preview: String = content.chars().take(700).collect();
@@ -258,13 +292,13 @@ pub fn generate_commit_message(model: &AiModel, diff_summary: &str) -> Result<St
         )
     };
 
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    if !is_http_url(&url) {
+        return Err("Invalid endpoint URL: must start with http:// or https://".to_string());
+    }
+    let nonce = unique_temp_nonce();
     let tmp_dir = std::env::temp_dir();
     let body_path = tmp_dir.join(format!("editor_ai_body_{nonce}.json"));
-    let cfg_path = tmp_dir.join(format!("editor_ai_cfg_{nonce}.txt"));
+    let _body_guard = TempFileGuard(body_path.clone());
 
     fs::write(&body_path, body.as_bytes())
         .map_err(|e| format!("Failed to write request body: {e}"))?;
@@ -309,19 +343,18 @@ pub fn generate_commit_message(model: &AiModel, diff_summary: &str) -> Result<St
     ));
     cfg.push_str("write-out = \"\\n%{http_code}\"\n");
 
-    let cfg_write = fs::write(&cfg_path, cfg.as_bytes());
-    if let Err(e) = cfg_write {
-        let _ = fs::remove_file(&body_path);
-        return Err(format!("Failed to write request config: {e}"));
-    }
-
-    let output = silent_command("curl.exe")
-        .args(["-sS", "--max-time", "30", "-K"])
-        .arg(&cfg_path)
-        .output();
-
-    let _ = fs::remove_file(&body_path);
-    let _ = fs::remove_file(&cfg_path);
+    let output = (|| -> std::io::Result<std::process::Output> {
+        let mut child = silent_command("curl.exe")
+            .args(["-sS", "--max-time", "30", "-K", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(cfg.as_bytes());
+        }
+        child.wait_with_output()
+    })();
 
     let out = output.map_err(|e| format!("Failed to launch curl.exe: {e}"))?;
     if !out.status.success() {
@@ -440,13 +473,13 @@ pub fn generate_code_edit(
     };
     let body = serde_json::to_string(&body_val).unwrap_or_else(|_| "{}".to_string());
 
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    if !is_http_url(&url) {
+        return Err("Invalid endpoint URL: must start with http:// or https://".to_string());
+    }
+    let nonce = unique_temp_nonce();
     let tmp_dir = std::env::temp_dir();
     let body_path = tmp_dir.join(format!("editor_ai_edit_{nonce}.json"));
-    let cfg_path = tmp_dir.join(format!("editor_ai_edit_cfg_{nonce}.txt"));
+    let _body_guard = TempFileGuard(body_path.clone());
     fs::write(&body_path, body.as_bytes())
         .map_err(|e| format!("Failed to write request body: {e}"))?;
 
@@ -490,12 +523,19 @@ pub fn generate_code_edit(
     cfg.push_str("silent\n");
     cfg.push_str("show-error\n");
     cfg.push_str("write-out = \"\\n__HTTP__:%{http_code}\"\n");
-    fs::write(&cfg_path, cfg.as_bytes())
-        .map_err(|e| format!("Failed to write curl config: {e}"))?;
 
-    let output = silent_command("curl.exe").arg("-K").arg(&cfg_path).output();
-    let _ = fs::remove_file(&body_path);
-    let _ = fs::remove_file(&cfg_path);
+    let output = (|| -> std::io::Result<std::process::Output> {
+        let mut child = silent_command("curl.exe")
+            .args(["-K", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(cfg.as_bytes());
+        }
+        child.wait_with_output()
+    })();
 
     let out = output.map_err(|e| format!("Failed to invoke curl.exe: {e}"))?;
     let raw = String::from_utf8_lossy(&out.stdout).to_string();
@@ -906,6 +946,9 @@ impl ToolAccumulator {
                 }
                 return slot;
             }
+        }
+        if stream_index.is_none() && id.is_none() && !self.openai_calls.is_empty() {
+            return self.openai_calls.len() - 1;
         }
         let slot = self.openai_calls.len();
         let fallback_id = id
@@ -1508,14 +1551,17 @@ pub fn stream_chat_completion(
         obj
     };
 
+    if !is_http_url(&url) {
+        let _ = tx.send(StreamChunk::Error(
+            "Invalid endpoint URL: must start with http:// or https://".to_string(),
+        ));
+        return;
+    }
     let body = serde_json::to_string(&body_val).unwrap_or_else(|_| "{}".to_string());
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nonce = unique_temp_nonce();
     let tmp_dir = std::env::temp_dir();
     let body_path = tmp_dir.join(format!("editor_agent_body_{nonce}.json"));
-    let cfg_path = tmp_dir.join(format!("editor_agent_cfg_{nonce}.txt"));
+    let _body_guard = TempFileGuard(body_path.clone());
 
     if let Err(e) = fs::write(&body_path, body.as_bytes()) {
         let _ = tx.send(StreamChunk::Error(format!(
@@ -1568,42 +1614,65 @@ pub fn stream_chat_completion(
     cfg.push_str("max-time = 180\n");
     cfg.push_str("write-out = \"\\n__HTTP__:%{http_code}\"\n");
 
-    if let Err(e) = fs::write(&cfg_path, cfg.as_bytes()) {
-        let _ = fs::remove_file(&body_path);
-        let _ = tx.send(StreamChunk::Error(format!(
-            "Failed to write curl config: {e}"
-        )));
-        return;
-    }
-
     let mut child = match silent_command("curl.exe")
-        .args(["-sS", "-N", "--no-buffer", "-K"])
-        .arg(&cfg_path)
+        .args(["-sS", "-N", "--no-buffer", "-K", "-"])
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
     {
         Ok(c) => c,
         Err(e) => {
-            let _ = fs::remove_file(&body_path);
-            let _ = fs::remove_file(&cfg_path);
             let _ = tx.send(StreamChunk::Error(format!(
                 "Failed to launch curl.exe: {e}"
             )));
             return;
         }
     };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(cfg.as_bytes());
+    }
 
     let stdout = match child.stdout.take() {
         Some(s) => s,
         None => {
             let _ = child.kill();
-            let _ = fs::remove_file(&body_path);
-            let _ = fs::remove_file(&cfg_path);
+            let _ = child.wait();
             let _ = tx.send(StreamChunk::Error("Failed to read curl stdout".to_string()));
             return;
         }
     };
+    let err_handle = child.stderr.take().map(|s| {
+        std::thread::spawn(move || {
+            BufReader::new(s)
+                .lines()
+                .map_while(Result::ok)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    });
+    let child_arc = Arc::new(Mutex::new(child));
+    let done_flag = Arc::new(AtomicBool::new(false));
+    let cancel_watch = Arc::clone(&cancel);
+    let done_watch = Arc::clone(&done_flag);
+    let child_watch = Arc::clone(&child_arc);
+    let watcher_handle = std::thread::spawn(move || loop {
+        if done_watch.load(Ordering::Relaxed) {
+            break;
+        }
+        if cancel_watch.load(Ordering::Relaxed) {
+            if let Ok(mut ch) = child_watch.lock() {
+                let _ = ch.kill();
+            }
+            break;
+        }
+        if let Ok(mut ch) = child_watch.lock() {
+            if matches!(ch.try_wait(), Ok(Some(_)) | Err(_)) {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    });
 
     let mut splitter = ThinkTagSplitter::new();
     let mut tool_acc = ToolAccumulator::new();
@@ -1612,14 +1681,18 @@ pub fn stream_chat_completion(
     let mut raw_fallback = String::new();
     let mut seen_sse = false;
     let mut http_status: u16 = 0;
+    let mut ollama_tc_seq: usize = 0;
 
     let reader = BufReader::new(stdout);
     for line_res in reader.lines() {
         if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = fs::remove_file(&body_path);
-            let _ = fs::remove_file(&cfg_path);
+            done_flag.store(true, Ordering::Relaxed);
+            if let Ok(mut ch) = child_arc.lock() {
+                let _ = ch.kill();
+                let _ = ch.wait();
+            }
+            let _ = watcher_handle.join();
+            let _ = err_handle.map(|h| h.join());
             splitter.finish(&tx);
             let _ = tx.send(StreamChunk::Done);
             return;
@@ -1644,7 +1717,7 @@ pub fn stream_chat_completion(
                 break;
             }
             if let Ok(v) = serde_json::from_str::<Value>(data) {
-                if v.get("error").is_some()
+                if v.get("error").is_some_and(|e| !e.is_null())
                     || v.get("type").and_then(|t| t.as_str()) == Some("error")
                 {
                     let err_msg =
@@ -1654,10 +1727,13 @@ pub fn stream_chat_completion(
                     } else {
                         let _ = tx.send(StreamChunk::Error(truncate_chars(&err_msg, 240)));
                     }
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = fs::remove_file(&body_path);
-                    let _ = fs::remove_file(&cfg_path);
+                    done_flag.store(true, Ordering::Relaxed);
+                    if let Ok(mut ch) = child_arc.lock() {
+                        let _ = ch.kill();
+                        let _ = ch.wait();
+                    }
+                    let _ = watcher_handle.join();
+                    let _ = err_handle.map(|h| h.join());
                     return;
                 }
                 if emit_stream_json_delta(&v, &mut splitter, &mut tool_acc, &mut state, &tx) {
@@ -1669,10 +1745,13 @@ pub fn stream_chat_completion(
                     } else {
                         let _ = tx.send(StreamChunk::Error(truncate_chars(&err_msg, 240)));
                     }
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = fs::remove_file(&body_path);
-                    let _ = fs::remove_file(&cfg_path);
+                    done_flag.store(true, Ordering::Relaxed);
+                    if let Ok(mut ch) = child_arc.lock() {
+                        let _ = ch.kill();
+                        let _ = ch.wait();
+                    }
+                    let _ = watcher_handle.join();
+                    let _ = err_handle.map(|h| h.join());
                     return;
                 }
             }
@@ -1688,10 +1767,13 @@ pub fn stream_chat_completion(
                     } else {
                         let _ = tx.send(StreamChunk::Error(truncate_chars(err_msg, 220)));
                     }
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = fs::remove_file(&body_path);
-                    let _ = fs::remove_file(&cfg_path);
+                    done_flag.store(true, Ordering::Relaxed);
+                    if let Ok(mut ch) = child_arc.lock() {
+                        let _ = ch.kill();
+                        let _ = ch.wait();
+                    }
+                    let _ = watcher_handle.join();
+                    let _ = err_handle.map(|h| h.join());
                     return;
                 }
                 if let Some(th) = v
@@ -1722,13 +1804,14 @@ pub fn stream_chat_completion(
                     .and_then(|m| m.get("tool_calls"))
                     .and_then(|a| a.as_array())
                 {
-                    for (i, tc) in tcs.iter().enumerate() {
+                    for tc in tcs.iter() {
                         if let Some(f) = tc.get("function") {
                             let name = f.get("name").and_then(|n| n.as_str()).unwrap_or("");
                             if !name.is_empty() {
                                 emitted_any = true;
                                 state.emitted_visible_or_tool = true;
-                                let id = format!("ollama_tc_{i}");
+                                let id = format!("ollama_tc_{ollama_tc_seq}");
+                                ollama_tc_seq += 1;
                                 let args_json = f
                                     .get("arguments")
                                     .map(|a| {
@@ -1767,20 +1850,12 @@ pub fn stream_chat_completion(
         raw_fallback.push('\n');
     }
 
-    let stderr_txt = child
-        .stderr
-        .take()
-        .map(|s| {
-            BufReader::new(s)
-                .lines()
-                .map_while(Result::ok)
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
+    done_flag.store(true, Ordering::Relaxed);
+    let status = child_arc.lock().ok().and_then(|mut ch| ch.wait().ok());
+    let _ = watcher_handle.join();
+    let stderr_txt = err_handle
+        .and_then(|h| h.join().ok())
         .unwrap_or_default();
-    let status = child.wait();
-    let _ = fs::remove_file(&body_path);
-    let _ = fs::remove_file(&cfg_path);
 
     if cancel.load(Ordering::Relaxed) {
         splitter.finish(&tx);
@@ -1880,8 +1955,8 @@ pub fn stream_chat_completion(
         return;
     }
 
+    let failed = status.map(|s| !s.success()).unwrap_or(true);
     if !emitted_any {
-        let failed = status.map(|s| !s.success()).unwrap_or(true);
         if failed && !stderr_txt.trim().is_empty() {
             let _ = tx.send(StreamChunk::Error(truncate_chars(stderr_txt.trim(), 220)));
             return;
@@ -1900,6 +1975,15 @@ pub fn stream_chat_completion(
         let _ = tx.send(StreamChunk::Error(format!(
             "Model returned an empty response{extra}. Check API key, model ID, or rate limits."
         )));
+        return;
+    }
+    if failed && state.finish_reason.is_none() {
+        let msg = if !stderr_txt.trim().is_empty() {
+            format!("Stream interrupted: {}", truncate_chars(stderr_txt.trim(), 200))
+        } else {
+            "Stream interrupted before completion.".to_string()
+        };
+        let _ = tx.send(StreamChunk::Error(msg));
         return;
     }
 
@@ -1957,7 +2041,6 @@ fn looks_like_tools_unsupported(err: &str) -> bool {
             || low.contains("unsupported")
             || low.contains("does not support")
             || low.contains("no endpoints found")
-            || low.contains("invalid")
             || low.contains("unknown field")
             || low.contains("unrecognized")
             || low.contains("extra inputs are not permitted"))
@@ -2464,7 +2547,16 @@ fn emit_stream_json_delta(
 }
 
 fn normalize_endpoint(raw: &str, api_format: &str) -> String {
-    let ep = raw.trim().trim_end_matches('/');
+    let trimmed = raw.trim();
+    let (base_part, query_part) = match trimmed.split_once('?') {
+        Some((b, q)) => (b.trim_end_matches('/'), Some(q)),
+        None => (trimmed.trim_end_matches('/'), None),
+    };
+    let ep = base_part;
+    let reattach = |s: String| match query_part {
+        Some(q) => format!("{s}?{q}"),
+        None => s,
+    };
     if ep.ends_with("/chat/completions")
         || ep.ends_with("/responses")
         || ep.ends_with("/messages")
@@ -2472,35 +2564,44 @@ fn normalize_endpoint(raw: &str, api_format: &str) -> String {
         || ep.ends_with("/api/chat")
         || ep.contains(":generateContent")
     {
-        return ep.to_string();
+        return reattach(ep.to_string());
     }
     if api_format == "anthropic" || ep.contains("anthropic.com") {
         if ep.ends_with("/v1") {
-            return format!("{ep}/messages");
+            return reattach(format!("{ep}/messages"));
         }
-        return format!("{ep}/v1/messages");
+        return reattach(format!("{ep}/v1/messages"));
     }
     if api_format == "openai-responses" {
         if ep.ends_with("/v1") || ep.ends_with("/openai") {
-            return format!("{ep}/responses");
+            return reattach(format!("{ep}/responses"));
         }
-        return format!("{ep}/v1/responses");
+        return reattach(format!("{ep}/v1/responses"));
     }
     if api_format == "ollama-generate" {
-        return format!("{ep}/api/generate");
+        return reattach(format!("{ep}/api/generate"));
     }
     if api_format == "ollama" {
-        return format!("{ep}/api/chat");
+        return reattach(format!("{ep}/api/chat"));
     }
     if ep.ends_with("/v1") || ep.ends_with("/openai") {
-        format!("{ep}/chat/completions")
+        reattach(format!("{ep}/chat/completions"))
     } else {
-        format!("{ep}/v1/chat/completions")
+        reattach(format!("{ep}/v1/chat/completions"))
     }
 }
 
 fn escape_curl_cfg(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\r' | '\n' | '\0' => {}
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn extract_response_text(val: &JsonVal) -> Option<String> {

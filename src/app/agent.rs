@@ -200,6 +200,9 @@ pub struct AgentContext<'a> {
     pub accent: Color32,
     pub ai_config: &'a mut AiConfig,
     pub block_badges: &'a HashMap<u64, super::review::BlockBadgeInfo>,
+    pub workspace_sandbox: bool,
+    pub confirm_shell_cmds: bool,
+    pub confirm_recursive_delete: bool,
 }
 
 pub struct AgentPanelState {
@@ -295,6 +298,10 @@ impl AgentPanelState {
         self.attached_files.clear();
         self.draft.clear();
         self.tool_buffer.clear();
+        self.todo_items.clear();
+        self.show_context_picker = false;
+        self.context_query.clear();
+        self.active_msg_id = None;
         self.session_id = make_session_id();
         self.active_model_key = None;
         self.truncated_turn = false;
@@ -749,10 +756,18 @@ impl AgentPanelState {
                                 json_err.or_else(|| validate_tool_call(&name, &parsed_args));
                             let requires_approval = if !allowed_in_mode {
                                 true
+                            } else if name == "run_terminal_command" && ac.confirm_shell_cmds {
+                                true
+                            } else if name == "delete_folder" && ac.confirm_recursive_delete {
+                                true
                             } else if is_readonly_tool(&name) {
-                                match (&target_path, ac.root) {
-                                    (Some(tp), Some(r)) => !is_within_workspace(tp, r),
-                                    _ => false,
+                                if ac.workspace_sandbox {
+                                    match (&target_path, ac.root) {
+                                        (Some(tp), Some(r)) => !is_within_workspace(tp, r),
+                                        _ => false,
+                                    }
+                                } else {
+                                    false
                                 }
                             } else {
                                 !self.auto_approve_edits
@@ -890,6 +905,21 @@ impl AgentPanelState {
                                 );
                             }
                         }
+                    } else if !m.tool_calls.is_empty() {
+                        // Fail any native tool call that started without receiving ToolCallComplete
+                        for tc in &mut m.tool_calls {
+                            if tc.status == ToolStatus::Generating
+                                && tc.summary.is_empty()
+                                && tc.args.is_empty()
+                                && tc.args_json.is_empty()
+                            {
+                                tc.status = ToolStatus::Errored;
+                                tc.output = format!(
+                                    "Tool call `{}` did not finish streaming and was not executed.",
+                                    tc.name
+                                );
+                            }
+                        }
                     }
                     if self.mode != AgentMode::Chat {
                         // Only parse fallback text/XML tool blocks when no native tool calls arrived
@@ -942,11 +972,19 @@ impl AgentPanelState {
                         let validation_error = validate_tool_call(&name, &args);
                         let requires_approval = if !allowed_in_mode {
                             true
+                        } else if name == "run_terminal_command" && ac.confirm_shell_cmds {
+                            true
+                        } else if name == "delete_folder" && ac.confirm_recursive_delete {
+                            true
                         } else if is_readonly_tool(&name) {
-                            // Still ask if target path escapes workspace!
-                            match (&target_path, ac.root) {
-                                (Some(tp), Some(r)) => !is_within_workspace(tp, r),
-                                _ => false,
+                            // Still ask if target path escapes workspace when sandbox is enabled!
+                            if ac.workspace_sandbox {
+                                match (&target_path, ac.root) {
+                                    (Some(tp), Some(r)) => !is_within_workspace(tp, r),
+                                    _ => false,
+                                }
+                            } else {
+                                false
                             }
                         } else {
                             !self.auto_approve_edits
@@ -1098,6 +1136,7 @@ impl AgentPanelState {
             let active_file = ac.active_file.map(Path::to_path_buf);
             let active_content = ac.active_content.map(|s| s.to_string());
             let show_hidden = ac.show_hidden;
+            let sandbox = ac.workspace_sandbox;
             let cancel_flag = Arc::new(AtomicBool::new(false));
             self.tool_cancel_flag = Some(cancel_flag.clone());
             let (tx, rx) = mpsc::channel();
@@ -1109,6 +1148,7 @@ impl AgentPanelState {
                     active_file.as_deref(),
                     active_content.as_deref(),
                     show_hidden,
+                    sandbox,
                     &cancel_flag,
                 );
                 let _ = tx.send(res);
@@ -1279,9 +1319,9 @@ impl AgentPanelState {
                         pal.text_muted
                     };
                     let auto_tip = if self.auto_approve_edits {
-                        "Auto-approve edits: ON (click to ask first)"
+                        "Auto-approve mode: ON (auto-runs edits & commands — click to ask first)"
                     } else {
-                        "Auto-approve edits: OFF (click to auto-run)"
+                        "Auto-approve mode: OFF (click to auto-run)"
                     };
                     if icon_btn(ui, "shield", auto_tip, auto_col, pal.bg_hover).clicked() {
                         self.auto_approve_edits = !self.auto_approve_edits;
@@ -1298,7 +1338,13 @@ impl AgentPanelState {
         } else {
             0.0
         };
-        let composer_h = 90.0 + chips_h;
+        let todo_h = if !self.todo_items.is_empty() {
+            let content_h = (self.todo_items.len() as f32 * 21.0).min(120.0);
+            29.0 + content_h * self.todo_anim.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let composer_h = 90.0 + chips_h + todo_h;
         let feed_h = (total_h - header_h - composer_h).max(60.0);
 
         // 2. Scrollable Conversation Feed
@@ -1816,12 +1862,14 @@ impl AgentPanelState {
                 });
         }
 
-        // Compute Main Input Box rect first so the `/` slash popup can wrap behind it
+        // Compute Main Input Box rect first (leaving room for To Do panel above it)
+        let todo_top_y = cur_y + 2.0;
+        let box_top_y = cur_y + 2.0 + todo_h;
         let box_rect = Rect::from_min_max(
-            Pos2::new(hdr_rect.left() + 10.0, cur_y + 2.0),
+            Pos2::new(hdr_rect.left() + 10.0, box_top_y),
             Pos2::new(
                 hdr_rect.right() - 10.0,
-                (hdr_rect.top() + total_h - 10.0).max(cur_y + 62.0),
+                (hdr_rect.top() + total_h - 10.0).max(box_top_y + 60.0),
             ),
         );
 
@@ -1990,7 +2038,7 @@ impl AgentPanelState {
                         ("/disable allow mode", "Require approval for edits", "/disable allow mode"),
                     ] {
                         let key = slash.split_whitespace().next().unwrap_or(slash);
-                        if key.starts_with(&cmd) || cmd == "/" {
+                        if slash.starts_with(&cmd) || key.starts_with(&cmd) || cmd == "/" {
                             if ui
                                 .selectable_label(
                                     false,
@@ -2023,10 +2071,10 @@ impl AgentPanelState {
             }
             let content_h = (self.todo_items.len() as f32 * 21.0).min(120.0);
             let todo_rect = Rect::from_min_max(
-                Pos2::new(hdr_rect.left() + 10.0, cur_y + 2.0),
+                Pos2::new(hdr_rect.left() + 10.0, todo_top_y),
                 Pos2::new(
                     hdr_rect.right() - 10.0,
-                    (cur_y + 27.0 + content_h * self.todo_anim).min(total_h - 80.0),
+                    (todo_top_y + 25.0 + content_h * self.todo_anim).min(box_rect.top() - 4.0).max(todo_top_y + 25.0),
                 ),
             );
             let header_rect =
@@ -2118,7 +2166,8 @@ impl AgentPanelState {
                     )
                 })
                 .inner;
-            if te_resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift)
+            if te_resp.has_focus()
+                && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift && !i.modifiers.ctrl)
             {
                 // Strip trailing newline inserted by multiline TextEdit on Enter
                 if self.draft.ends_with('\n') {
@@ -2187,10 +2236,49 @@ impl AgentPanelState {
         });
 
         if send_now && !has_running {
-            let trimmed = self.draft.trim().to_lowercase();
+            let raw_trim = self.draft.trim().to_string();
+            let trimmed = raw_trim.to_lowercase();
             if trimmed == "/model" || trimmed == "/agent" {
                 // Keep slash command popup open showing models/modes instead of sending to AI
                 self.draft = trimmed;
+            } else if trimmed == "/new" || trimmed == "/clear" {
+                self.new_session();
+            } else if trimmed == "/compress" {
+                self.compact_conversation();
+                self.draft.clear();
+            } else if trimmed == "/help" {
+                let id = self.alloc_id();
+                let mut msg = AgentMessage::assistant(id);
+                msg.content = "**Slash commands**\n- `/new` / `/clear` — Start a new chat\n- `/compress` — Compact chat history\n- `/agent [chat|plan|agent]` — Switch mode\n- `/model [name]` — Choose AI model\n- `/enable allow mode` — Turn auto-approve ON\n- `/disable allow mode` — Turn auto-approve OFF\n- `/help` — Show this help".to_string();
+                self.messages.push(msg);
+                self.draft.clear();
+            } else if trimmed == "/enable allow mode" {
+                self.auto_approve_edits = true;
+                self.draft.clear();
+                self.pending_actions.push(AgentAction::Notify("Auto-approve mode enabled.".to_string()));
+            } else if trimmed == "/disable allow mode" {
+                self.auto_approve_edits = false;
+                self.draft.clear();
+                self.pending_actions.push(AgentAction::Notify("Auto-approve mode disabled.".to_string()));
+            } else if let Some(rest) = trimmed.strip_prefix("/agent ") {
+                match rest.trim() {
+                    "chat" => { self.mode = AgentMode::Chat; self.draft.clear(); }
+                    "plan" => { self.mode = AgentMode::Plan; self.draft.clear(); }
+                    "agent" => { self.mode = AgentMode::Agent; self.draft.clear(); }
+                    _ => { self.draft = "/agent".to_string(); }
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("/model ") {
+                let needle = rest.trim();
+                if let Some(idx) = ac.ai_config.models.iter().position(|m| {
+                    m.model.to_lowercase().contains(needle)
+                        || m.provider.to_lowercase().contains(needle)
+                }) {
+                    ac.ai_config.active_idx = Some(idx);
+                    ac.ai_config.save();
+                    self.draft.clear();
+                } else {
+                    self.draft = "/model".to_string();
+                }
             } else {
                 let prompt = self.draft.clone();
                 self.submit_prompt(prompt, ac);
@@ -2843,6 +2931,7 @@ fn is_known_tool(name: &str) -> bool {
             | "grep_search"
             | "file_glob_search"
             | "view_diff"
+            | "todo_update"
             | "create_new_file"
             | "create_folder"
             | "delete_file"
@@ -2918,6 +3007,13 @@ fn validate_tool_call(name: &str, args: &HashMap<String, String>) -> Option<Stri
         "run_terminal_command" => {
             if !has_value("command") {
                 Some("command")
+            } else {
+                None
+            }
+        }
+        "todo_update" => {
+            if !has_value("items") {
+                Some("items")
             } else {
                 None
             }
@@ -3050,6 +3146,7 @@ fn is_readonly_tool(name: &str) -> bool {
             | "grep_search"
             | "file_glob_search"
             | "view_diff"
+            | "todo_update"
     )
 }
 
@@ -3061,15 +3158,52 @@ fn is_tool_allowed_in_mode(name: &str, mode: AgentMode) -> bool {
     }
 }
 
+fn normalize_path_with_ancestor(target: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(target) {
+        return canon;
+    }
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = target;
+    loop {
+        if let Ok(canon) = fs::canonicalize(cur) {
+            let mut out = canon;
+            for part in missing.into_iter().rev() {
+                if part == ".." {
+                    out.pop();
+                } else if part != "." {
+                    out.push(part);
+                }
+            }
+            return out;
+        }
+        let Some(name) = cur.file_name() else {
+            break;
+        };
+        missing.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        if parent == cur {
+            break;
+        }
+        cur = parent;
+    }
+    let mut out = PathBuf::new();
+    for comp in target.components() {
+        match comp {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 fn is_within_workspace(target: &Path, root: &Path) -> bool {
-    let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let canon_target = fs::canonicalize(target).unwrap_or_else(|_| {
-        target
-            .parent()
-            .and_then(|p| fs::canonicalize(p).ok())
-            .map(|p| p.join(target.file_name().unwrap_or_default()))
-            .unwrap_or_else(|| target.to_path_buf())
-    });
+    let canon_root = normalize_path_with_ancestor(root);
+    let canon_target = normalize_path_with_ancestor(target);
     canon_target.starts_with(&canon_root)
 }
 
@@ -3133,6 +3267,7 @@ fn describe_tool_call(
             clip_chars(args.get("command").map(String::as_str).unwrap_or(""), 48)
         }
         "view_diff" => "git diff".to_string(),
+        "todo_update" => "update todo list".to_string(),
         "read_currently_open_file" => "active editor file".to_string(),
         _ => String::new(),
     };
@@ -3151,6 +3286,7 @@ fn execute_tool(
     active_file: Option<&Path>,
     active_content: Option<&str>,
     show_hidden: bool,
+    workspace_sandbox: bool,
     cancel: &Arc<AtomicBool>,
 ) -> (bool, String, Option<ToolUndoInfo>, Option<PathBuf>, Option<PendingFileProposal>) {
     PENDING_FILE_PROPOSAL.with(|c| *c.borrow_mut() = None);
@@ -3161,6 +3297,7 @@ fn execute_tool(
         active_file,
         active_content,
         show_hidden,
+        workspace_sandbox,
         cancel,
     );
     let prop = PENDING_FILE_PROPOSAL.with(|c| c.borrow_mut().take());
@@ -3174,8 +3311,49 @@ fn execute_tool_inner(
     active_file: Option<&Path>,
     active_content: Option<&str>,
     show_hidden: bool,
+    workspace_sandbox: bool,
     cancel: &Arc<AtomicBool>,
 ) -> (bool, String, Option<ToolUndoInfo>, Option<PathBuf>) {
+    if workspace_sandbox {
+        if let Some(r) = root {
+            let check_key = |k: &str| {
+                if let Some(raw) = args.get(k) {
+                    let p = resolve_path(raw, Some(r));
+                    if !is_within_workspace(&p, r) {
+                        return Some(format!(
+                            "Blocked by Strict Workspace Sandbox: `{}` is outside the workspace.",
+                            raw.trim()
+                        ));
+                    }
+                }
+                None
+            };
+            if matches!(
+                name,
+                "read_file"
+                    | "read_file_range"
+                    | "create_new_file"
+                    | "edit_existing_file"
+                    | "single_find_and_replace"
+                    | "create_folder"
+                    | "delete_file"
+                    | "delete_folder"
+                    | "ls"
+            ) {
+                if let Some(err) = check_key("path")
+                    .or_else(|| check_key("filepath"))
+                    .or_else(|| check_key("file"))
+                {
+                    return (false, err, None, None);
+                }
+            }
+            if name == "rename_path" {
+                if let Some(err) = check_key("old_path").or_else(|| check_key("new_path")) {
+                    return (false, err, None, None);
+                }
+            }
+        }
+    }
     match name {
         "todo_update" => {
             let Some(raw) = args.get("items") else {
@@ -3252,7 +3430,7 @@ fn execute_tool_inner(
             let end: usize = args
                 .get("end_line")
                 .and_then(|s| s.trim().parse().ok())
-                .unwrap_or(start + 100);
+                .unwrap_or(start.saturating_add(100));
             let path = resolve_path(p_raw, root);
             match fs::read_to_string(&path) {
                 Ok(txt) => {
@@ -3449,6 +3627,14 @@ fn execute_tool_inner(
                 return (false, "Missing `path` argument.".to_string(), None, None);
             };
             let path = resolve_path(p_raw, root);
+            if let Some(r) = root {
+                if !is_within_workspace(&path, r) {
+                    return (false, "Refusing to delete folder outside the workspace.".to_string(), None, None);
+                }
+                if normalize_path_with_ancestor(&path) == normalize_path_with_ancestor(r) {
+                    return (false, "Refusing to delete the workspace root folder.".to_string(), None, None);
+                }
+            }
             match fs::remove_dir_all(&path) {
                 Ok(()) => (
                     true,
@@ -3478,6 +3664,11 @@ fn execute_tool_inner(
             };
             let old_p = resolve_path(old_raw, root);
             let new_p = resolve_path(new_raw, root);
+            if let Some(r) = root {
+                if !is_within_workspace(&old_p, r) || !is_within_workspace(&new_p, r) {
+                    return (false, "Refusing to rename paths outside the workspace.".to_string(), None, None);
+                }
+            }
             if let Some(parent) = new_p.parent() {
                 let _ = fs::create_dir_all(parent);
             }
@@ -3588,19 +3779,20 @@ fn execute_tool_inner(
             let pid = child.id();
             let (out_tx, out_rx) = mpsc::channel();
             let (err_tx, err_rx) = mpsc::channel();
-            if let Some(mut s) = child.stdout.take() {
+            const MAX_CMD_BYTES: u64 = 512 * 1024;
+            if let Some(s) = child.stdout.take() {
                 thread::spawn(move || {
                     let mut buf = Vec::new();
-                    let _ = s.read_to_end(&mut buf);
+                    let _ = s.take(MAX_CMD_BYTES).read_to_end(&mut buf);
                     let _ = out_tx.send(buf);
                 });
             } else {
                 drop(out_tx);
             }
-            if let Some(mut s) = child.stderr.take() {
+            if let Some(s) = child.stderr.take() {
                 thread::spawn(move || {
                     let mut buf = Vec::new();
-                    let _ = s.read_to_end(&mut buf);
+                    let _ = s.take(MAX_CMD_BYTES).read_to_end(&mut buf);
                     let _ = err_tx.send(buf);
                 });
             } else {
@@ -3633,7 +3825,11 @@ fn execute_tool_inner(
                 match child.try_wait() {
                     Ok(Some(status)) => break Some(status),
                     Ok(None) => thread::sleep(Duration::from_millis(25)),
-                    Err(_) => break None,
+                    Err(_) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
                 }
             };
             let stdout_bytes = out_rx.recv_timeout(Duration::from_millis(500)).unwrap_or_default();
@@ -4285,10 +4481,7 @@ fn resolve_md_file_target(raw: &str, root: Option<&Path>) -> Option<PathBuf> {
         let without_frag = rest.split('#').next().unwrap_or(rest);
         let decoded = percent_decode_basic(without_frag);
         let p = PathBuf::from(&decoded);
-        if p.exists() {
-            return Some(p);
-        }
-        return Some(p);
+        return if p.exists() { Some(p) } else { None };
     }
     // Check if an inline code path matches an existing file in the workspace
     if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('.') {

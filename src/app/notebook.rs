@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 use super::markdown;
@@ -72,27 +72,40 @@ struct NotebookKernel {
 }
 
 const KERNEL_BOOTSTRAP: &str = r#"
-import ast, builtins, io, json, sys, traceback, contextlib
+import ast, builtins, io, json, sys, threading, traceback, contextlib
 
 _real_stdin = sys.stdin
 _real_stdout = sys.stdout
 _ns = {"__name__": "__main__"}
 _active_cid = 0
+_send_lock = threading.Lock()
 
 def _send(obj):
-    _real_stdout.write(json.dumps(obj) + "\n")
-    _real_stdout.flush()
+    with _send_lock:
+        _real_stdout.write(json.dumps(obj) + "\n")
+        _real_stdout.flush()
 
 class _StreamWriter:
+    encoding = "utf-8"
+    errors = "replace"
     def __init__(self, name):
         self._name = name
     def write(self, s):
         if s:
             _send({"type": "stream", "id": _active_cid, "name": self._name, "text": str(s)})
         return len(s)
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
     def flush(self):
         pass
     def isatty(self):
+        return False
+    def readable(self):
+        return False
+    def writable(self):
+        return True
+    def seekable(self):
         return False
 
 def _nb_input(prompt=""):
@@ -158,6 +171,8 @@ impl NotebookKernel {
         cmd.arg("-u")
             .arg("-c")
             .arg(KERNEL_BOOTSTRAP)
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -184,62 +199,70 @@ impl NotebookKernel {
             .ok_or_else(|| "Failed to open kernel stdout".to_string())?;
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
-                if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                    let msg_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("done");
-                    let cell_id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
-                    let parsed = match msg_type {
-                        "stream" => {
-                            let name = v
-                                .get("name")
-                                .and_then(|x| x.as_str())
-                                .unwrap_or("stdout")
-                                .to_string();
-                            let text = v
-                                .get("text")
-                                .and_then(|x| x.as_str())
-                                .unwrap_or("")
-                                .to_string();
-                            KernelMsg::Stream {
-                                cell_id,
-                                name,
-                                text,
-                            }
-                        }
-                        "input_request" => {
-                            let prompt = v
-                                .get("prompt")
-                                .and_then(|x| x.as_str())
-                                .unwrap_or("")
-                                .to_string();
-                            KernelMsg::InputRequest { cell_id, prompt }
-                        }
-                        _ => {
-                            let result = v
-                                .get("result")
-                                .and_then(|x| x.as_str())
-                                .map(|s| s.to_string());
-                            let error = v.get("error").and_then(|e| e.as_array()).and_then(|arr| {
-                                if arr.len() >= 3 {
-                                    Some((
-                                        arr[0].as_str().unwrap_or("Error").to_string(),
-                                        arr[1].as_str().unwrap_or("").to_string(),
-                                        arr[2].as_str().unwrap_or("").to_string(),
-                                    ))
-                                } else {
-                                    None
+            let mut reader = BufReader::new(stdout);
+            let mut raw = Vec::new();
+            loop {
+                raw.clear();
+                match reader.read_until(b'\n', &mut raw) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let line = String::from_utf8_lossy(&raw);
+                        if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+                            let msg_type = v.get("type").and_then(|x| x.as_str()).unwrap_or("done");
+                            let cell_id = v.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                            let parsed = match msg_type {
+                                "stream" => {
+                                    let name = v
+                                        .get("name")
+                                        .and_then(|x| x.as_str())
+                                        .unwrap_or("stdout")
+                                        .to_string();
+                                    let text = v
+                                        .get("text")
+                                        .and_then(|x| x.as_str())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    KernelMsg::Stream {
+                                        cell_id,
+                                        name,
+                                        text,
+                                    }
                                 }
-                            });
-                            KernelMsg::Done {
-                                cell_id,
-                                result,
-                                error,
+                                "input_request" => {
+                                    let prompt = v
+                                        .get("prompt")
+                                        .and_then(|x| x.as_str())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    KernelMsg::InputRequest { cell_id, prompt }
+                                }
+                                _ => {
+                                    let result = v
+                                        .get("result")
+                                        .and_then(|x| x.as_str())
+                                        .map(|s| s.to_string());
+                                    let error = v.get("error").and_then(|e| e.as_array()).and_then(|arr| {
+                                        if arr.len() >= 3 {
+                                            Some((
+                                                arr[0].as_str().unwrap_or("Error").to_string(),
+                                                arr[1].as_str().unwrap_or("").to_string(),
+                                                arr[2].as_str().unwrap_or("").to_string(),
+                                            ))
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                    KernelMsg::Done {
+                                        cell_id,
+                                        result,
+                                        error,
+                                    }
+                                }
+                            };
+                            if tx.send(parsed).is_err() {
+                                break;
                             }
                         }
-                    };
-                    if tx.send(parsed).is_err() {
-                        break;
                     }
                 }
             }
@@ -331,8 +354,11 @@ impl NotebookState {
     }
 
     pub fn from_ipynb_json(text: &str) -> Self {
-        let Ok(v) = serde_json::from_str::<Value>(text) else {
-            return Self::empty();
+        let cleaned = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let Ok(v) = serde_json::from_str::<Value>(cleaned) else {
+            let mut nb = Self::empty();
+            nb.status = "Invalid notebook JSON (opened empty view)".to_string();
+            return nb;
         };
         let metadata = v.get("metadata").cloned().unwrap_or_else(|| {
             json!({
@@ -518,9 +544,17 @@ impl NotebookState {
     pub fn poll_kernel(&mut self, python_exe: &str, cwd: Option<&Path>) -> bool {
         let mut changed = false;
         let mut msgs = Vec::new();
+        let mut disconnected = false;
         if let Some(k) = &self.kernel {
-            while let Ok(m) = k.rx.try_recv() {
-                msgs.push(m);
+            loop {
+                match k.rx.try_recv() {
+                    Ok(m) => msgs.push(m),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
             }
         }
         for msg in msgs {
@@ -576,6 +610,19 @@ impl NotebookState {
                     }
                     self.status = "Kernel idle".to_string();
                 }
+            }
+        }
+        if disconnected {
+            self.kernel = None;
+            if self.busy {
+                self.busy = false;
+                self.pending_input = None;
+                self.run_queue.clear();
+                for c in &mut self.cells {
+                    c.running = false;
+                }
+                self.status = "Kernel exited unexpectedly".to_string();
+                changed = true;
             }
         }
         if !self.busy {
@@ -771,7 +818,7 @@ pub fn draw_notebook_view(
                 ui.add_space(4.0);
                 if nb_icon_btn(ui, "run_all", "Run All Cells", theme::ACCENT_GREEN).clicked() {
                     for c in &nb.cells {
-                        if c.cell_type == CellType::Code {
+                        if c.cell_type == CellType::Code && !nb.run_queue.contains(&c.id) {
                             nb.run_queue.push_back(c.id);
                         }
                     }
@@ -1069,6 +1116,12 @@ pub fn draw_notebook_view(
     }
     if let Some(i) = del_idx {
         if i < nb.cells.len() {
+            let removed_id = nb.cells[i].id;
+            nb.run_queue.retain(|&cid| cid != removed_id);
+            if nb.pending_input.as_ref().is_some_and(|(cid, _)| *cid == removed_id) {
+                nb.pending_input = None;
+                nb.restart_kernel();
+            }
             nb.cells.remove(i);
             if nb.cells.is_empty() {
                 let id = nb.next_id;

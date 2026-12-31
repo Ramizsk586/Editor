@@ -926,13 +926,45 @@ pub fn draw_sun_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
 }
 
 pub fn draw_moon_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
+    draw_moon_icon_bg(ui, center, color, Color32::from_rgb(28, 28, 25));
+}
+
+pub fn draw_moon_icon_bg(ui: &egui::Ui, center: Pos2, color: Color32, bg: Color32) {
     let p = ui.painter();
     p.circle_filled(center, 4.5, color);
-    p.circle_filled(
-        center + Vec2::new(2.1, -1.6),
-        4.0,
-        Color32::from_rgb(28, 28, 25),
-    );
+    p.circle_filled(center + Vec2::new(2.1, -1.6), 4.0, bg);
+}
+
+pub fn draw_shield_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
+    let p = ui.painter();
+    let s = Stroke::new(1.2_f32, color);
+    let top = center + Vec2::new(0.0, -5.6);
+    let tr = center + Vec2::new(4.6, -3.8);
+    let mr = center + Vec2::new(4.1, 0.9);
+    let bot = center + Vec2::new(0.0, 5.6);
+    let ml = center + Vec2::new(-4.1, 0.9);
+    let tl = center + Vec2::new(-4.6, -3.8);
+    p.line_segment([top, tr], s);
+    p.line_segment([tr, mr], s);
+    p.line_segment([mr, bot], s);
+    p.line_segment([bot, ml], s);
+    p.line_segment([ml, tl], s);
+    p.line_segment([tl, top], s);
+    p.line_segment([center + Vec2::new(-1.8, 0.2), center + Vec2::new(-0.3, 1.8)], s);
+    p.line_segment([center + Vec2::new(-0.3, 1.8), center + Vec2::new(2.1, -1.4)], s);
+}
+
+pub fn draw_lock_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
+    let p = ui.painter();
+    let s = Stroke::new(1.2_f32, color);
+    let body = Rect::from_center_size(center + Vec2::new(0.0, 1.6), Vec2::new(8.6, 6.2));
+    p.rect_stroke(body, Rounding::same(1.4), s);
+    p.line_segment([center + Vec2::new(-2.4, -1.5), center + Vec2::new(-2.4, -3.6)], s);
+    p.line_segment([center + Vec2::new(2.4, -1.5), center + Vec2::new(2.4, -3.6)], s);
+    p.line_segment([center + Vec2::new(-2.4, -3.6), center + Vec2::new(-1.2, -5.0)], s);
+    p.line_segment([center + Vec2::new(-1.2, -5.0), center + Vec2::new(1.2, -5.0)], s);
+    p.line_segment([center + Vec2::new(1.2, -5.0), center + Vec2::new(2.4, -3.6)], s);
+    p.circle_filled(center + Vec2::new(0.0, 1.6), 1.0, color);
 }
 
 pub fn draw_monitor_icon(ui: &egui::Ui, center: Pos2, color: Color32) {
@@ -1947,8 +1979,8 @@ pub fn draw_file_type_icon(ui: &egui::Ui, center: Pos2, path: &Path) {
                 Rounding::same(1.2),
                 s,
             );
-            for dy in [-3.4_f32, -1.2, 1.0, 3.2] {
-                let dx = if (dy as i32) % 2 == 0 { -1.0 } else { 1.0 };
+            for (idx, dy) in [-3.4_f32, -1.2, 1.0, 3.2].into_iter().enumerate() {
+                let dx = if idx % 2 == 0 { -1.0 } else { 1.0 };
                 p.rect_filled(
                     Rect::from_center_size(center + Vec2::new(dx * 0.6, dy), Vec2::new(2.4, 1.1)),
                     Rounding::ZERO,

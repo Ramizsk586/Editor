@@ -234,7 +234,7 @@ impl TerminalState {
 
         let trimmed_start = input.len() - input.trim_start().len();
         let after_lead = &input[trimmed_start..];
-        let ends_with_space = input.ends_with(' ');
+        let ends_with_space = input.ends_with(|c: char| c.is_whitespace());
 
         let parts: Vec<&str> = after_lead.split_whitespace().collect();
         if parts.is_empty() {
@@ -245,8 +245,9 @@ impl TerminalState {
             input.len()
         } else {
             input
-                .rfind(|c: char| c.is_whitespace())
-                .map(|i| i + 1)
+                .char_indices()
+                .rfind(|&(_, c)| c.is_whitespace())
+                .map(|(i, c)| i + c.len_utf8())
                 .unwrap_or(trimmed_start)
         };
         let current = if ends_with_space {
@@ -269,6 +270,7 @@ impl TerminalState {
                     });
                 }
             }
+            out.truncate(10);
             return (token_start, out);
         }
 
@@ -469,7 +471,6 @@ impl TerminalState {
                             }
                         }
                         finished = true;
-                        break;
                     }
                 }
             }
@@ -633,8 +634,22 @@ impl TerminalState {
 
         if let Some(env) = &self.activated_env {
             let scripts = env.join("Scripts");
+            let lib_bin = env.join("Library").join("bin");
             if let Ok(orig_path) = std::env::var("PATH") {
-                command.env("PATH", format!("{};{}", scripts.display(), orig_path));
+                if lib_bin.is_dir() {
+                    command.env(
+                        "PATH",
+                        format!(
+                            "{};{};{};{}",
+                            scripts.display(),
+                            env.display(),
+                            lib_bin.display(),
+                            orig_path
+                        ),
+                    );
+                } else {
+                    command.env("PATH", format!("{};{}", scripts.display(), orig_path));
+                }
             }
             command.env("VIRTUAL_ENV", env);
         }
@@ -647,7 +662,7 @@ impl TerminalState {
                 let (tx, rx) = mpsc::channel();
 
                 // Stream stdout live (supports input("prompt") with NO trailing newline!)
-                if let Some(mut out) = stdout {
+                let out_handle = stdout.map(|mut out| {
                     let tx_o = tx.clone();
                     let ctx_o = ctx.clone();
                     thread::spawn(move || {
@@ -664,11 +679,11 @@ impl TerminalState {
                                 }
                             }
                         }
-                    });
-                }
+                    })
+                });
 
                 // Stream stderr live
-                if let Some(mut err) = stderr {
+                let err_handle = stderr.map(|mut err| {
                     let tx_e = tx.clone();
                     let ctx_e = ctx.clone();
                     thread::spawn(move || {
@@ -685,8 +700,8 @@ impl TerminalState {
                                 }
                             }
                         }
-                    });
-                }
+                    })
+                });
 
                 let child_arc = Arc::new(Mutex::new(child));
                 self.child_stdin = stdin;
@@ -694,25 +709,33 @@ impl TerminalState {
                 self.running = true;
                 self.rx = Some(rx);
 
-                // Watcher thread notifies when process exits
+                // Watcher thread waits for exit AND joins reader threads before sending Exited
                 let ctx_w = ctx.clone();
-                thread::spawn(move || loop {
-                    thread::sleep(std::time::Duration::from_millis(60));
-                    let status = if let Ok(mut ch) = child_arc.lock() {
-                        match ch.try_wait() {
-                            Ok(Some(st)) => Some(st.code()),
-                            Ok(None) => continue,
-                            Err(_) => Some(None),
+                thread::spawn(move || {
+                    let status = loop {
+                        thread::sleep(std::time::Duration::from_millis(60));
+                        if let Ok(mut ch) = child_arc.lock() {
+                            match ch.try_wait() {
+                                Ok(Some(st)) => break Some(st.code()),
+                                Ok(None) => continue,
+                                Err(_) => break Some(None),
+                            }
+                        } else {
+                            break Some(None);
                         }
-                    } else {
-                        Some(None)
                     };
+                    if let Some(h) = out_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = err_handle {
+                        let _ = h.join();
+                    }
                     let _ = tx.send(TermEvent::Exited(status.flatten()));
                     ctx_w.request_repaint();
-                    break;
                 });
             }
             Err(e) => {
+                self.debugging = false;
                 self.output.push_str(&format!("Error: {e}\n"));
             }
         }
@@ -785,14 +808,18 @@ impl TerminalState {
     }
 
     fn format_prompt(&self, cmd_text: &str) -> String {
+        let pfx = match self.shell.as_str() {
+            "cmd" => "",
+            _ => "PS ",
+        };
         if let Some(env) = &self.activated_env {
             let name = env
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "venv".to_string());
-            format!("({name}) PS {}> {cmd_text}\n", self.cwd.display())
+            format!("({name}) {pfx}{}> {cmd_text}\n", self.cwd.display())
         } else {
-            format!("PS {}> {cmd_text}\n", self.cwd.display())
+            format!("{pfx}{}> {cmd_text}\n", self.cwd.display())
         }
     }
 
@@ -821,12 +848,31 @@ impl TerminalState {
             return;
         }
 
-        if let Some(rest) = cmd_text.strip_prefix("cd ") {
-            let target = self.cwd.join(rest.trim().trim_matches('"'));
+        let cd_rest = if cmd_text.len() >= 3
+            && cmd_text.as_bytes()[..2].eq_ignore_ascii_case(b"cd")
+            && cmd_text.as_bytes()[2] == b' '
+            && !cmd_text.contains("&&")
+            && !cmd_text.contains(';')
+            && !cmd_text.contains('|')
+        {
+            Some(&cmd_text[3..])
+        } else {
+            None
+        };
+        if let Some(rest) = cd_rest {
+            let raw = rest.trim().strip_prefix("/d").or_else(|| rest.trim().strip_prefix("/D")).unwrap_or(rest.trim());
+            let target = self.cwd.join(raw.trim().trim_matches('"').trim_matches('\''));
             if target.is_dir() {
                 if let Ok(canon) = target.canonicalize() {
                     let s = canon.to_string_lossy().to_string();
-                    self.cwd = PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s));
+                    let cleaned = if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+                        format!(r"\\{unc}")
+                    } else if let Some(plain) = s.strip_prefix(r"\\?\") {
+                        plain.to_string()
+                    } else {
+                        s
+                    };
+                    self.cwd = PathBuf::from(cleaned);
                 } else {
                     self.cwd = target;
                 }
@@ -889,10 +935,22 @@ impl TerminalState {
         }
 
         // If running a plain `python script.py` command, pass -u so input()/print() work live!
+        // Avoid inserting `-u` before Python Launcher version/list flags (e.g. `py -3`, `py -0p`).
         let ps_cmd = if cmd_text.starts_with("python ") && !cmd_text.contains(" -u ") {
             cmd_text.replacen("python ", "python -u ", 1)
-        } else if cmd_text.starts_with("py ") && !cmd_text.contains(" -u ") {
-            cmd_text.replacen("py ", "py -u ", 1)
+        } else if let Some(after) = cmd_text.strip_prefix("py ") {
+            let first_arg = after.trim_start().split_whitespace().next().unwrap_or("");
+            let is_launcher_flag = first_arg.starts_with("-0")
+                || first_arg.starts_with("-1")
+                || first_arg.starts_with("-2")
+                || first_arg.starts_with("-3")
+                || first_arg == "--list"
+                || first_arg == "-V";
+            if !is_launcher_flag && !cmd_text.contains(" -u ") {
+                cmd_text.replacen("py ", "py -u ", 1)
+            } else {
+                cmd_text
+            }
         } else {
             cmd_text
         };

@@ -228,17 +228,26 @@ pub fn find_definition(
     let root = root?;
     let mut stack = vec![root.to_path_buf()];
     let mut visited = 0usize;
+    let mut visited_dirs = 0usize;
+    const MAX_DEF_FILE_BYTES: u64 = 2 * 1024 * 1024;
     while let Some(dir) = stack.pop() {
-        if visited > 400 {
+        if visited > 400 || visited_dirs > 400 {
             break;
         }
+        visited_dirs += 1;
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
             let p = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
-            if p.is_dir() {
+            if ft.is_dir() {
                 if !matches!(
                     name.as_str(),
                     ".git" | ".venv" | "venv" | "__pycache__" | "node_modules" | "target" | "dist"
@@ -252,7 +261,13 @@ pub fn find_definition(
                     Language::Plain | Language::Json | Language::Markdown | Language::TomlYaml
                 )
             {
+                if entry.metadata().is_ok_and(|m| m.len() > MAX_DEF_FILE_BYTES) {
+                    continue;
+                }
                 visited += 1;
+                if visited > 400 {
+                    break;
+                }
                 if let Ok(txt) = std::fs::read_to_string(&p) {
                     for s in extract_symbols_for(&p, &txt) {
                         if s.name == symbol {
@@ -689,8 +704,9 @@ pub fn extract_symbols_lang(text: &str, lang: Language) -> Vec<SymbolInfo> {
                             && !trimmed.ends_with(';')
                         {
                             let ident_start = before
-                                .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
-                                .map(|i| i + 1)
+                                .char_indices()
+                                .rfind(|&(_, c)| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
+                                .map(|(i, c)| i + c.len_utf8())
                                 .unwrap_or(0);
                             let name = before[ident_start..].trim_start_matches(':').to_string();
                             if !name.is_empty() && !name.contains(' ') {
@@ -1269,15 +1285,15 @@ fn highlight_clike_lang(
 
     while i < len {
         let b = bytes[i];
-        // Line comment //
-        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+        // Line comment // (not in Fortran where // is string concatenation, nor MATLAB)
+        if !is_bang_comment && !is_percent_comment && b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
             let start = i;
             while i < len && bytes[i] != b'\n' { i += 1; }
             job.append(&text[start..i], 0.0, fmt_comment.clone());
             continue;
         }
-        // Block comment /* */
-        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+        // Block comment /* */ (not in Fortran or MATLAB)
+        if !is_bang_comment && !is_percent_comment && b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
             let start = i;
             i += 2;
             while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') { i += 1; }
@@ -1366,7 +1382,7 @@ fn highlight_clike_lang(
             prev_word = "";
             continue;
         }
-        // Rust char literal vs lifetime
+        // Rust char literal vs lifetime (supports multi-byte UTF-8 char literals)
         if is_rust && b == b'\'' {
             let start = i;
             if i + 2 < len && bytes[i + 1] == b'\\' {
@@ -1374,12 +1390,18 @@ fn highlight_clike_lang(
                 while i < len && bytes[i] != b'\'' && bytes[i] != b'\n' { i += 1; }
                 if i < len && bytes[i] == b'\'' { i += 1; }
                 job.append(&text[start..i], 0.0, fmt_str.clone());
-            } else if i + 2 < len && bytes[i + 2] == b'\'' {
-                i += 3;
-                job.append(&text[start..i], 0.0, fmt_str.clone());
+            } else if let Some(ch) = text[i + 1..].chars().next() {
+                let end_pos = i + 1 + ch.len_utf8();
+                if end_pos < len && bytes[end_pos] == b'\'' && ch != '\n' {
+                    i = end_pos + 1;
+                    job.append(&text[start..i], 0.0, fmt_str.clone());
+                } else {
+                    i += 1;
+                    while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') { i += 1; }
+                    job.append(&text[start..i], 0.0, fmt_kw.clone());
+                }
             } else {
                 i += 1;
-                while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') { i += 1; }
                 job.append(&text[start..i], 0.0, fmt_kw.clone());
             }
             continue;
@@ -1395,7 +1417,10 @@ fn highlight_clike_lang(
             let start = i;
             while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') { i += 1; }
             let word = &text[start..i];
-            let next_is_bang = (is_rust || lang == Language::V) && i < len && bytes[i] == b'!';
+            let next_is_bang = (is_rust || lang == Language::V)
+                && i < len
+                && bytes[i] == b'!'
+                && bytes.get(i + 1) != Some(&b'=');
             let next_is_paren = i < len && bytes[i] == b'(';
             let fmt = if matches!(prev_word, "struct" | "enum" | "trait" | "class" | "interface" | "union") {
                 &fmt_builtin
@@ -1998,18 +2023,26 @@ fn highlight_functional(
             job.append(&text[s..i], 0.0, fmt_comment.clone());
             continue;
         }
-        if bytes[i..].starts_with(b"{-") {
+        if lang == Language::Haskell && bytes[i..].starts_with(b"{-") {
             let s = i; i += 2;
-            while i + 1 < len && !bytes[i..].starts_with(b"-}") { i += 1; }
-            i = (i + 2).min(len);
-            job.append(&text[s..i], 0.0, fmt_comment.clone());
+            let mut depth = 1usize;
+            while i + 1 < len && depth > 0 {
+                if bytes[i..].starts_with(b"{-") { depth += 1; i += 2; }
+                else if bytes[i..].starts_with(b"-}") { depth -= 1; i += 2; }
+                else { i += 1; }
+            }
+            job.append(&text[s..i.min(len)], 0.0, fmt_comment.clone());
             continue;
         }
-        if bytes[i..].starts_with(b"(*") {
+        if matches!(lang, Language::OCaml | Language::FSharp) && bytes[i..].starts_with(b"(*") {
             let s = i; i += 2;
-            while i + 1 < len && !bytes[i..].starts_with(b"*)") { i += 1; }
-            i = (i + 2).min(len);
-            job.append(&text[s..i], 0.0, fmt_comment.clone());
+            let mut depth = 1usize;
+            while i + 1 < len && depth > 0 {
+                if bytes[i..].starts_with(b"(*") { depth += 1; i += 2; }
+                else if bytes[i..].starts_with(b"*)") { depth -= 1; i += 2; }
+                else { i += 1; }
+            }
+            job.append(&text[s..i.min(len)], 0.0, fmt_comment.clone());
             continue;
         }
         let b = bytes[i];
@@ -2213,8 +2246,16 @@ fn highlight_toml(
         let lead = line.len() - trimmed.len();
         if lead > 0 { job.append(&line[..lead], 0.0, fmt_text.clone()); }
         if trimmed.starts_with('#') { job.append(trimmed, 0.0, fmt_comment.clone()); continue; }
-        if trimmed.starts_with('[') { job.append(trimmed, 0.0, fmt_sec.clone()); continue; }
-        let sep_idx = trimmed.find('=').or_else(|| trimmed.find(':'));
+        if trimmed.starts_with('[') && trimmed.trim_end().ends_with(']') && !trimmed.contains(',') {
+            job.append(trimmed, 0.0, fmt_sec.clone());
+            continue;
+        }
+        let sep_idx = match (trimmed.find('='), trimmed.find(':')) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
         if let Some(pos) = sep_idx {
             job.append(&trimmed[..pos], 0.0, fmt_key.clone());
             job.append(&trimmed[pos..pos + 1], 0.0, fmt_text.clone());
@@ -2281,13 +2322,6 @@ fn highlight_markup(
             job.append(&text[s..i], 0.0, fmt_comment.clone());
             continue;
         }
-        if bytes[i..].starts_with(b"/*") {
-            let s = i; i += 2;
-            while i < len && !bytes[i..].starts_with(b"*/") { i += 1; }
-            i = (i + 2).min(len);
-            job.append(&text[s..i], 0.0, fmt_comment.clone());
-            continue;
-        }
         let b = bytes[i];
         if b == b'<' {
             in_tag = true;
@@ -2334,7 +2368,15 @@ fn highlight_markdown(
     for (li, line) in text.split('\n').enumerate() {
         if li > 0 { job.append("\n", 0.0, fmt_text.clone()); }
         let t = line.trim_start();
-        if t.starts_with("```") { in_fence = !in_fence; job.append(line, 0.0, fmt_fence.clone()); continue; }
+        if t.starts_with("```") {
+            if !in_fence && t[3..].contains("```") {
+                job.append(line, 0.0, fmt_code.clone());
+                continue;
+            }
+            in_fence = !in_fence;
+            job.append(line, 0.0, fmt_fence.clone());
+            continue;
+        }
         if in_fence { job.append(line, 0.0, fmt_code.clone()); continue; }
         if t.starts_with('#') { job.append(line, 0.0, fmt_head.clone()); continue; }
         let bytes = line.as_bytes();
@@ -2348,7 +2390,8 @@ fn highlight_markdown(
                 continue;
             }
             if bytes[i] == b'*' {
-                let s = i; i += 1;
+                let s = i;
+                while i < bytes.len() && bytes[i] == b'*' { i += 1; }
                 while i < bytes.len() && bytes[i] != b'*' { i += 1; }
                 while i < bytes.len() && bytes[i] == b'*' { i += 1; }
                 job.append(&line[s..i], 0.0, fmt_emph.clone());
