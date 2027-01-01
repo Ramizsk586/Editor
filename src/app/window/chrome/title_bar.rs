@@ -1,0 +1,370 @@
+use crate::app::ui::{icons, theme};
+use eframe::egui::{
+    self, Align, Align2, Color32, FontId, Frame, Id, Layout, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2, ViewportCommand,
+};
+use crate::app::window::*;
+impl EditorApp {
+    pub(in crate::app::window) fn draw_title_bar(&mut self, ctx: &egui::Context) {
+        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let panel_resp = egui::TopBottomPanel::top("title_bar")
+            .exact_height(34.0)
+            .show_separator_line(false)
+            .frame(Frame::none().fill(theme::palette().bg_title_bar))
+            .show(ctx, |ui| {
+                let full_rect = ui.max_rect();
+
+                // Drag area for window movement (underneath widgets)
+                let drag_rect = Rect::from_min_max(
+                    Pos2::new(full_rect.left() + 260.0, full_rect.top()),
+                    Pos2::new(full_rect.right() - 210.0, full_rect.bottom()),
+                );
+                let drag_resp =
+                    ui.interact(drag_rect, Id::new("title_drag"), Sense::click_and_drag());
+                if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+                if drag_resp.double_clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                }
+
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(10.0);
+                    let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                    icons::draw_app_badge(ui, icon_rect.center(), 18.0);
+                    ui.add_space(10.0);
+
+                    // Top Menu Bar
+                    egui::menu::bar(ui, |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(10.0, 0.0);
+                        ui.spacing_mut().button_padding = Vec2::new(7.0, 3.0);
+                        ui.menu_button(
+                            RichText::new("File").size(12.5).color(theme::TEXT_PRIMARY),
+                            |ui| {
+                                ui.set_min_width(190.0);
+                                if ui.button("New File").clicked() {
+                                    if let Some(dir) = self.target_dir_for_create() {
+                                        self.start_pending(
+                                            PendingAction::NewFile(dir),
+                                            String::new(),
+                                        );
+                                    } else {
+                                        self.open_folder_dialog(ctx);
+                                    }
+                                    ui.close_menu();
+                                }
+                                if ui.button("Open File...      Ctrl+Alt+O").clicked() {
+                                    self.open_file_dialog();
+                                    ui.close_menu();
+                                }
+                                if ui.button("Open Folder...        Ctrl+O").clicked() {
+                                    self.open_folder_dialog(ctx);
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Save                  Ctrl+S").clicked() {
+                                    self.save_active_tab();
+                                    ui.close_menu();
+                                }
+                                if ui.button("Save All").clicked() {
+                                    self.save_all_tabs();
+                                    ui.close_menu();
+                                }
+                                let auto_lbl = if self.auto_save {
+                                    "✓ Auto Save"
+                                } else {
+                                    "   Auto Save"
+                                };
+                                if ui.button(auto_lbl).clicked() {
+                                    self.settings.auto_save = !self.settings.auto_save;
+                                    self.auto_save = self.settings.auto_save;
+                                    self.settings.save();
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Close Tab             Ctrl+W").clicked() {
+                                    if let Some(idx) = self.active_tab_idx {
+                                        self.close_tab(idx);
+                                    }
+                                    ui.close_menu();
+                                }
+                                if ui.button("Exit").clicked() {
+                                    self.save_all_tabs();
+                                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                                }
+                            },
+                        );
+                        ui.menu_button(
+                            RichText::new("Edit").size(12.5).color(theme::TEXT_PRIMARY),
+                            |ui| {
+                                ui.set_min_width(170.0);
+                                if ui.button("Find in Files  Ctrl+Shift+F").clicked() {
+                                    self.sidebar_open = true;
+                                    self.active_tab = ActivityTab::Search;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Settings").clicked() {
+                                    self.settings_open = true;
+                                    self.diff_view = None;
+                                    ui.close_menu();
+                                }
+                            },
+                        );
+                        ui.menu_button(
+                            RichText::new("Selection")
+                                .size(12.5)
+                                .color(theme::TEXT_PRIMARY),
+                            |ui| {
+                                ui.set_min_width(160.0);
+                                if ui.button("Run Python File").clicked() {
+                                    self.run_active_python_file(ctx);
+                                    ui.close_menu();
+                                }
+                            },
+                        );
+                        ui.menu_button(
+                            RichText::new("View").size(12.5).color(theme::TEXT_PRIMARY),
+                            |ui| {
+                                ui.set_min_width(200.0);
+                                if ui.button("Command Palette  Ctrl+Shift+P").clicked() {
+                                    self.palette_open = true;
+                                    self.palette_query.clear();
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Toggle Sidebar         Ctrl+B").clicked() {
+                                    self.sidebar_open = !self.sidebar_open;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Toggle Terminal        Ctrl+`").clicked() {
+                                    self.terminal.open = !self.terminal.open;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Python Environments").clicked() {
+                                    self.sidebar_open = true;
+                                    self.active_tab = ActivityTab::Python;
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Zoom In").clicked() {
+                                    self.settings.font_size =
+                                        (self.settings.font_size + 1.0).min(24.0);
+                                    self.font_size = self.settings.font_size;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Zoom Out").clicked() {
+                                    self.settings.font_size =
+                                        (self.settings.font_size - 1.0).max(10.0);
+                                    self.font_size = self.settings.font_size;
+                                    ui.close_menu();
+                                }
+                            },
+                        );
+                    });
+
+                    // Centered VS Code Command Bar Pill
+                    let title_text = self
+                        .root_folder
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "Rusty Coder".to_string());
+                    let pill_w = (full_rect.width() * 0.36).clamp(180.0, 440.0);
+                    let pill_rect = Rect::from_center_size(
+                        Pos2::new(full_rect.center().x, full_rect.center().y),
+                        Vec2::new(pill_w, 22.0),
+                    );
+                    let pill_resp =
+                        ui.interact(pill_rect, Id::new("title_cmd_pill"), Sense::click());
+                    let pill_bg = if pill_resp.hovered() {
+                        theme::BG_SELECTED_INACTIVE
+                    } else {
+                        theme::BG_INPUT
+                    };
+                    ui.painter()
+                        .rect_filled(pill_rect, Rounding::same(5.0), pill_bg);
+                    ui.painter().rect_stroke(
+                        pill_rect,
+                        Rounding::same(5.0),
+                        Stroke::new(1.0_f32, theme::BORDER_STRONG),
+                    );
+                    ui.painter().text(
+                        pill_rect.center(),
+                        Align2::CENTER_CENTER,
+                        &title_text,
+                        FontId::proportional(12.0),
+                        theme::TEXT_MUTED,
+                    );
+                    if pill_resp.clicked() {
+                        self.palette_open = true;
+                        self.palette_query.clear();
+                    }
+                    pill_resp.on_hover_text("Command Palette (Ctrl+Shift+P)");
+
+                    // Right-side layout toggles + VS Code / Win11 caption buttons
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+
+                        // Close
+                        let (c_rect, c_resp) =
+                            ui.allocate_exact_size(Vec2::new(46.0, 34.0), Sense::click());
+                        if c_resp.hovered() {
+                            let close_round = if is_max {
+                                Rounding::ZERO
+                            } else {
+                                Rounding {
+                                    nw: 0.0,
+                                    ne: 7.0,
+                                    sw: 0.0,
+                                    se: 0.0,
+                                }
+                            };
+                            ui.painter().rect_filled(
+                                c_rect,
+                                close_round,
+                                theme::ACCENT_CLOSE_HOVER,
+                            );
+                        }
+                        icons::draw_close_x(
+                            ui,
+                            c_rect.center(),
+                            4.8,
+                            if c_resp.hovered() {
+                                Color32::WHITE
+                            } else {
+                                theme::TEXT_PRIMARY
+                            },
+                        );
+                        if c_resp.clicked() {
+                            self.save_all_tabs();
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+
+                        // Maximize / Restore
+                        let (m_rect, m_resp) =
+                            ui.allocate_exact_size(Vec2::new(46.0, 34.0), Sense::click());
+                        if m_resp.hovered() {
+                            ui.painter()
+                                .rect_filled(m_rect, Rounding::ZERO, theme::BG_HOVER);
+                        }
+                        icons::draw_maximize(ui, m_rect.center(), is_max, theme::TEXT_PRIMARY);
+                        if m_resp.clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                        }
+
+                        // Minimize
+                        let (n_rect, n_resp) =
+                            ui.allocate_exact_size(Vec2::new(46.0, 34.0), Sense::click());
+                        if n_resp.hovered() {
+                            ui.painter()
+                                .rect_filled(n_rect, Rounding::ZERO, theme::BG_HOVER);
+                        }
+                        icons::draw_minimize(ui, n_rect.center(), theme::TEXT_PRIMARY);
+                        if n_resp.clicked() {
+                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        }
+
+                        // Generous separation between window controls and layout toggles
+                        ui.add_space(16.0);
+
+                        // Toggle Terminal Panel
+                        let (tp_rect, tp_resp) =
+                            ui.allocate_exact_size(Vec2::new(28.0, 26.0), Sense::click());
+                        if tp_resp.hovered() {
+                            ui.painter()
+                                .rect_filled(tp_rect, Rounding::same(4.0), theme::BG_HOVER);
+                        }
+                        icons::draw_panel_toggle_icon(
+                            ui,
+                            tp_rect.center(),
+                            self.terminal.open,
+                            if tp_resp.hovered() || self.terminal.open {
+                                theme::TEXT_BRIGHT
+                            } else {
+                                theme::TEXT_MUTED
+                            },
+                        );
+                        if tp_resp.on_hover_text("Toggle Terminal (Ctrl+`)").clicked() {
+                            self.terminal.open = !self.terminal.open;
+                        }
+
+                        ui.add_space(6.0);
+
+                        // Toggle Bottom Problems Panel (middle VS Code layout icon)
+                        let (bp_rect, bp_resp) =
+                            ui.allocate_exact_size(Vec2::new(28.0, 26.0), Sense::click());
+                        if bp_resp.hovered() {
+                            ui.painter()
+                                .rect_filled(bp_rect, Rounding::same(4.0), theme::BG_HOVER);
+                        }
+                        {
+                            let p = ui.painter();
+                            let col = if bp_resp.hovered() || self.problems_panel_open {
+                                theme::TEXT_BRIGHT
+                            } else {
+                                theme::TEXT_MUTED
+                            };
+                            let box_r =
+                                Rect::from_center_size(bp_rect.center(), Vec2::new(14.0, 12.0));
+                            p.rect_stroke(box_r, Rounding::same(2.0), Stroke::new(1.2_f32, col));
+                            let split_y = box_r.bottom() - 4.2;
+                            if self.problems_panel_open {
+                                p.rect_filled(
+                                    Rect::from_min_max(
+                                        Pos2::new(box_r.left() + 0.5, split_y),
+                                        box_r.right_bottom() - Vec2::new(0.5, 0.5),
+                                    ),
+                                    Rounding {
+                                        nw: 0.0,
+                                        ne: 0.0,
+                                        sw: 1.5,
+                                        se: 1.5,
+                                    },
+                                    col,
+                                );
+                            } else {
+                                p.line_segment(
+                                    [
+                                        Pos2::new(box_r.left(), split_y),
+                                        Pos2::new(box_r.right(), split_y),
+                                    ],
+                                    Stroke::new(1.2_f32, col),
+                                );
+                            }
+                        }
+                        if bp_resp.on_hover_text("Toggle Problems Panel").clicked() {
+                            if !self.settings_open {
+                                self.problems_panel_open = !self.problems_panel_open;
+                            }
+                        }
+
+                        ui.add_space(6.0);
+
+                        // Toggle Sidebar
+                        let (sb_rect, sb_resp) =
+                            ui.allocate_exact_size(Vec2::new(28.0, 26.0), Sense::click());
+                        if sb_resp.hovered() {
+                            ui.painter()
+                                .rect_filled(sb_rect, Rounding::same(4.0), theme::BG_HOVER);
+                        }
+                        icons::draw_sidebar_toggle_icon(
+                            ui,
+                            sb_rect.center(),
+                            self.sidebar_open,
+                            if sb_resp.hovered() || self.sidebar_open {
+                                theme::TEXT_BRIGHT
+                            } else {
+                                theme::TEXT_MUTED
+                            },
+                        );
+                        if sb_resp.on_hover_text("Toggle Sidebar (Ctrl+B)").clicked() {
+                            if !self.settings_open {
+                                self.sidebar_open = !self.sidebar_open;
+                            }
+                        }
+                    });
+                });
+            });
+        let _ = panel_resp;
+    }
+
+}
