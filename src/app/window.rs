@@ -305,6 +305,8 @@ pub struct EditorApp {
     palette_open: bool,
     palette_query: String,
     settings_open: bool,
+    agent_settings_open: bool,
+    agent_settings_active: bool,
     settings: EditorSettings,
     diff_view: Option<DiffView>,
     diff_rx: Option<Receiver<DiffView>>,
@@ -402,6 +404,8 @@ impl Default for EditorApp {
             palette_open: false,
             palette_query: String::new(),
             settings_open: false,
+            agent_settings_open: false,
+            agent_settings_active: false,
             settings: EditorSettings::load(),
             diff_view: None,
             diff_rx: None,
@@ -796,7 +800,7 @@ fn compute_line_diffs(base: &str, current: &str) -> Vec<(usize, LineDiffKind)> {
     out
 }
 
-fn fuzzy_score(haystack: &str, needle: &str) -> Option<i32> {
+pub(super) fn fuzzy_score(haystack: &str, needle: &str) -> Option<i32> {
     if needle.is_empty() {
         return Some(0);
     }
@@ -2263,6 +2267,7 @@ impl EditorApp {
         self.settings_open = false;
         if let Some(idx) = self.open_tabs.iter().position(|t| t.path == path) {
             self.active_tab_idx = Some(idx);
+            self.agent_settings_active = false;
             self.ai_inline_open = false;
             self.ai_inline_rx = None;
             self.ai_inline_loading = false;
@@ -2281,6 +2286,7 @@ impl EditorApp {
             }
             self.open_tabs.push(tab);
             self.active_tab_idx = Some(self.open_tabs.len() - 1);
+            self.agent_settings_active = false;
             self.ai_inline_open = false;
             self.ai_inline_rx = None;
             self.ai_inline_loading = false;
@@ -2312,6 +2318,9 @@ impl EditorApp {
         if self.open_tabs.is_empty() {
             self.active_tab_idx = None;
             self.split_tab_idx = None;
+            if self.agent_settings_open {
+                self.agent_settings_active = true;
+            }
         } else if let Some(active) = self.active_tab_idx {
             if active >= self.open_tabs.len() {
                 self.active_tab_idx = Some(self.open_tabs.len() - 1);
@@ -3020,7 +3029,7 @@ impl EditorApp {
                         .as_ref()
                         .and_then(|p| p.file_name())
                         .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "Editor".to_string());
+                        .unwrap_or_else(|| "Rusty Coder".to_string());
                     let pill_w = (full_rect.width() * 0.36).clamp(180.0, 440.0);
                     let pill_rect = Rect::from_center_size(
                         Pos2::new(full_rect.center().x, full_rect.center().y),
@@ -6683,6 +6692,10 @@ impl EditorApp {
                 super::agent::AgentAction::OpenFile(p) => {
                     self.load_file(&p);
                 }
+                super::agent::AgentAction::OpenFileAtLine(p, line) => {
+                    self.load_file(&p);
+                    self.pending_jump_line = Some(line.max(1));
+                }
                 super::agent::AgentAction::ReloadFile(p) => {
                     if let Ok(content) = fs::read_to_string(&p) {
                         let norm = content.replace("\r\n", "\n");
@@ -6749,6 +6762,12 @@ impl EditorApp {
                 }
                 super::agent::AgentAction::Notify(msg) => {
                     self.show_toast(msg);
+                }
+                super::agent::AgentAction::OpenAgentSettings => {
+                    self.agent_settings_open = true;
+                    self.agent_settings_active = true;
+                    self.settings_open = false;
+                    self.diff_view = None;
                 }
             }
         }
@@ -7575,14 +7594,64 @@ impl EditorApp {
                     }
                     return;
                 }
-                if self.open_tabs.is_empty() {
+                if self.open_tabs.is_empty() && !self.agent_settings_open {
                     self.draw_empty_welcome(ctx, ui);
                     return;
                 }
 
-                // 1. Flush VS Code Tab Bar (35px) rounded inside Editor bubble
+                // 1. Flush VS Code Tab Bar (35px) with right-aligned action buttons
                 let mut select_idx: Option<usize> = None;
                 let mut close_idx: Option<usize> = None;
+                let mut select_agent_settings = false;
+                let mut close_agent_settings = false;
+                let mut run_clicked = false;
+                let mut toggle_split = false;
+                let mut toggle_web_preview = false;
+                let mut unfold_all = false;
+                let mut next_md_mode: Option<super::markdown::MdViewMode> = None;
+                let mut btn_changed = false;
+                let (mut show_split, mut show_md_edit, mut show_md_split, mut show_md_prev, mut show_run, mut show_debug) = (
+                    self.settings.show_btn_split,
+                    self.settings.show_btn_md_edit,
+                    self.settings.show_btn_md_split,
+                    self.settings.show_btn_md_preview,
+                    self.settings.show_btn_run,
+                    self.settings.show_btn_debug,
+                );
+                let draw_tb_menu = |ui: &mut egui::Ui,
+                                    ss: &mut bool,
+                                    me: &mut bool,
+                                    ms: &mut bool,
+                                    mp: &mut bool,
+                                    rn: &mut bool,
+                                    db: &mut bool,
+                                    changed: &mut bool| {
+                    ui.set_min_width(175.0);
+                    ui.label(
+                        RichText::new("Toolbar Buttons")
+                            .size(10.5)
+                            .color(theme::TEXT_DIM),
+                    );
+                    ui.separator();
+                    *changed |= ui.checkbox(me, "Markdown Edit").changed();
+                    *changed |= ui.checkbox(ms, "Markdown Split").changed();
+                    *changed |= ui.checkbox(mp, "Markdown Preview").changed();
+                    ui.separator();
+                    *changed |= ui.checkbox(ss, "Split Editor").changed();
+                    *changed |= ui.checkbox(rn, "Run (Play)").changed();
+                    *changed |= ui.checkbox(db, "Debug").changed();
+                    ui.separator();
+                    if ui.button("Show All Buttons").clicked() {
+                        *ss = true;
+                        *me = true;
+                        *ms = true;
+                        *mp = true;
+                        *rn = true;
+                        *db = true;
+                        *changed = true;
+                        ui.close_menu();
+                    }
+                };
                 let bar_rect = Rect::from_min_size(
                     ui.cursor().left_top(),
                     Vec2::new(ui.available_width(), 35.0),
@@ -7602,7 +7671,82 @@ impl EditorApp {
                     theme::BORDER,
                 );
 
-                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
+                // Reserve VS Code-style action buttons zone on the right of the tab bar
+                let show_file_actions = !self.agent_settings_active && self.active_tab_idx.is_some();
+                let actions_zone_w = if show_file_actions {
+                    self.active_tab_idx
+                        .and_then(|i| self.open_tabs.get(i))
+                        .map(|tab| {
+                            let ext_low = tab
+                                .path
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
+                            let is_py = ext_low == "py";
+                            let is_md = ext_low == "md" || ext_low == "markdown";
+                            let is_bat = ext_low == "bat" || ext_low == "cmd";
+                            let is_html = ext_low == "html" || ext_low == "htm";
+                            let is_buildable = !is_py
+                                && !is_bat
+                                && matches!(
+                                    ext_low.as_str(),
+                                    "c" | "cpp" | "cc" | "cxx" | "rs" | "go" | "java" | "js" | "mjs" | "ts"
+                                );
+                            let has_folds = !tab.folded_lines.is_empty();
+                            let has_cells = is_py && tab.content.contains("# %%");
+                            let is_test_file = is_py
+                                && tab
+                                    .path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .is_some_and(|n| {
+                                        let l = n.to_lowercase();
+                                        (l.starts_with("test_") && l.ends_with(".py"))
+                                            || l.ends_with("_test.py")
+                                    });
+                            let mut w = 0.0_f32;
+                            if is_html { w += 25.0; }
+                            if show_split { w += 25.0; }
+                            if has_folds { w += 25.0; }
+                            if is_md {
+                                if show_md_prev { w += 25.0; }
+                                if show_md_split { w += 25.0; }
+                                if show_md_edit { w += 25.0; }
+                            }
+                            if is_bat && show_run { w += 25.0; }
+                            if is_buildable && show_run { w += 25.0; }
+                            if is_py {
+                                if show_run { w += 25.0; }
+                                if show_debug { w += 25.0; }
+                                if has_cells { w += 60.0; }
+                                if is_test_file { w += 42.0; }
+                            }
+                            if w > 0.0 { w + 14.0 } else { 0.0 }
+                        })
+                        .unwrap_or(0.0)
+                } else {
+                    0.0_f32
+                };
+                let tabs_rect = Rect::from_min_max(
+                    bar_rect.min,
+                    Pos2::new((bar_rect.right() - actions_zone_w).max(bar_rect.left() + 80.0), bar_rect.bottom()),
+                );
+                let actions_rect = Rect::from_min_max(
+                    Pos2::new(tabs_rect.right(), bar_rect.top()),
+                    bar_rect.max,
+                );
+                if actions_zone_w > 0.0 {
+                    draw_single_border_line(
+                        ui.painter(),
+                        Pos2::new(actions_rect.left(), actions_rect.top() + 7.0),
+                        Pos2::new(actions_rect.left(), actions_rect.bottom() - 7.0),
+                        theme::BORDER,
+                    );
+                }
+
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(tabs_rect), |ui| {
+                    ui.set_clip_rect(tabs_rect);
                     egui::ScrollArea::horizontal()
                         .id_salt("tabs_scroll")
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -7610,7 +7754,7 @@ impl EditorApp {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                                 for (idx, tab) in self.open_tabs.iter().enumerate() {
-                                    let is_active = self.active_tab_idx == Some(idx);
+                                    let is_active = !self.agent_settings_active && self.active_tab_idx == Some(idx);
                                     let name = tab
                                         .path
                                         .file_name()
@@ -7640,7 +7784,6 @@ impl EditorApp {
                                     };
                                     ui.painter().rect_filled(tr, tab_round, bg);
                                     if is_active {
-                                        // Blend active tab seamlessly into the editor area below (hide bottom separator line)
                                         ui.painter().rect_filled(
                                             Rect::from_min_max(
                                                 Pos2::new(tr.left(), tr.bottom() - 1.0),
@@ -7720,12 +7863,263 @@ impl EditorApp {
                                         select_idx = Some(idx);
                                     }
                                 }
+
+                                // Standalone Agent Settings tab (opened from Agent panel gear icon)
+                                if self.agent_settings_open {
+                                    let is_active = self.agent_settings_active;
+                                    let (tr, tresp) = ui.allocate_exact_size(
+                                        Vec2::new(146.0, 35.0),
+                                        Sense::click(),
+                                    );
+                                    let bg = if is_active {
+                                        theme::palette().bg_editor
+                                    } else if tresp.hovered() {
+                                        theme::BG_HOVER
+                                    } else {
+                                        theme::BG_TAB_INACTIVE
+                                    };
+                                    let tab_round = if self.open_tabs.is_empty() {
+                                        Rounding { nw: 7.0, ne: 0.0, sw: 0.0, se: 0.0 }
+                                    } else {
+                                        Rounding::ZERO
+                                    };
+                                    ui.painter().rect_filled(tr, tab_round, bg);
+                                    if is_active {
+                                        ui.painter().rect_filled(
+                                            Rect::from_min_max(
+                                                Pos2::new(tr.left(), tr.bottom() - 1.0),
+                                                Pos2::new(tr.right(), tr.bottom() + 1.0),
+                                            ),
+                                            Rounding::ZERO,
+                                            theme::palette().bg_editor,
+                                        );
+                                    }
+                                    draw_single_border_line(
+                                        ui.painter(),
+                                        tr.right_top(),
+                                        tr.right_bottom(),
+                                        theme::BORDER,
+                                    );
+                                    icons::draw_agent_mode_icon(
+                                        ui,
+                                        Pos2::new(tr.left() + 15.0, tr.center().y),
+                                        if is_active { self.settings.accent_color() } else { theme::TEXT_MUTED },
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new(tr.left() + 27.0, tr.center().y),
+                                        Align2::LEFT_CENTER,
+                                        "Agent Settings",
+                                        FontId::proportional(12.2),
+                                        if is_active { theme::TEXT_BRIGHT } else { theme::TEXT_MUTED },
+                                    );
+                                    let x_rect = Rect::from_center_size(
+                                        Pos2::new(tr.right() - 14.0, tr.center().y),
+                                        Vec2::splat(18.0),
+                                    );
+                                    let x_resp = ui.interact(
+                                        x_rect,
+                                        Id::new("agent_settings_tab_x"),
+                                        Sense::click(),
+                                    );
+                                    if x_resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            x_rect,
+                                            Rounding::same(3.0),
+                                            theme::BG_SELECTED,
+                                        );
+                                    }
+                                    icons::draw_close_x(
+                                        ui,
+                                        x_rect.center(),
+                                        3.8,
+                                        if x_resp.hovered() {
+                                            theme::TEXT_BRIGHT
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        },
+                                    );
+                                    if x_resp.clicked() {
+                                        close_agent_settings = true;
+                                    } else if tresp.clicked() {
+                                        select_agent_settings = true;
+                                    }
+                                }
                             });
                         });
                 });
 
+                // VS Code-style Run / Debug / Split / Markdown buttons inside the tab bar right side
+                if show_file_actions {
+                    if let Some(aidx) = self.active_tab_idx {
+                        if let Some(tab) = self.open_tabs.get(aidx) {
+                            let has_folds = !tab.folded_lines.is_empty();
+                            let ext_low = tab
+                                .path
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
+                            let is_py = ext_low == "py";
+                            let is_md = ext_low == "md" || ext_low == "markdown";
+                            let is_bat = ext_low == "bat" || ext_low == "cmd";
+                            let is_html = ext_low == "html" || ext_low == "htm";
+                            let is_buildable = !is_py
+                                && !is_bat
+                                && matches!(
+                                    ext_low.as_str(),
+                                    "c" | "cpp" | "cc" | "cxx" | "rs" | "go" | "java" | "js" | "mjs" | "ts"
+                                );
+                            let has_cells = is_py && tab.content.contains("# %%");
+                            let is_test_file = is_py
+                                && tab
+                                    .path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .is_some_and(|n| {
+                                        let l = n.to_lowercase();
+                                        (l.starts_with("test_") && l.ends_with(".py"))
+                                            || l.ends_with("_test.py")
+                                    });
+                            let tab_md_mode = tab.md_mode;
+                            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(actions_rect), |ui| {
+                                ui.set_clip_rect(actions_rect);
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.add_space(8.0);
+                                    ui.spacing_mut().item_spacing = Vec2::new(3.0, 0.0);
+                                    if is_html
+                                        && Self::toolbar_icon_btn(
+                                            ui,
+                                            "Web Preview (Ctrl+Shift+W)",
+                                            self.web_preview_open,
+                                            Self::draw_md_split_icon,
+                                        )
+                                        .clicked()
+                                    {
+                                        toggle_web_preview = true;
+                                    }
+                                    if show_split {
+                                        let r = Self::toolbar_icon_btn(
+                                            ui,
+                                            "Toggle Split Editor (Ctrl+\\)",
+                                            false,
+                                            |u, c, col| {
+                                                let p = u.painter();
+                                                let st = Stroke::new(1.15_f32, col);
+                                                let r = Rect::from_center_size(c, Vec2::new(12.0, 10.0));
+                                                p.rect_stroke(r, Rounding::same(1.5), st);
+                                                p.line_segment(
+                                                    [Pos2::new(c.x, r.top()), Pos2::new(c.x, r.bottom())],
+                                                    st,
+                                                );
+                                            },
+                                        );
+                                        if r.clicked() {
+                                            toggle_split = true;
+                                        }
+                                        r.context_menu(|ui| {
+                                            draw_tb_menu(ui, &mut show_split, &mut show_md_edit, &mut show_md_split, &mut show_md_prev, &mut show_run, &mut show_debug, &mut btn_changed);
+                                        });
+                                    }
+                                    if has_folds
+                                        && Self::toolbar_icon_btn(
+                                            ui,
+                                            "Unfold All",
+                                            false,
+                                            |u, c, col| {
+                                                let p = u.painter();
+                                                let st = Stroke::new(1.25_f32, col);
+                                                p.line_segment([c + Vec2::new(-3.6, -1.6), c + Vec2::new(0.0, -4.8)], st);
+                                                p.line_segment([c + Vec2::new(0.0, -4.8), c + Vec2::new(3.6, -1.6)], st);
+                                                p.line_segment([c + Vec2::new(-3.6, 1.6), c + Vec2::new(0.0, 4.8)], st);
+                                                p.line_segment([c + Vec2::new(0.0, 4.8), c + Vec2::new(3.6, 1.6)], st);
+                                            },
+                                        )
+                                        .clicked()
+                                    {
+                                        unfold_all = true;
+                                    }
+                                    if is_md {
+                                        if show_md_prev {
+                                            let r = Self::toolbar_icon_btn(ui, "Markdown Preview", tab_md_mode == super::markdown::MdViewMode::Preview, Self::draw_md_preview_icon);
+                                            if r.clicked() { next_md_mode = Some(super::markdown::MdViewMode::Preview); }
+                                            r.context_menu(|ui| draw_tb_menu(ui, &mut show_split, &mut show_md_edit, &mut show_md_split, &mut show_md_prev, &mut show_run, &mut show_debug, &mut btn_changed));
+                                        }
+                                        if show_md_split {
+                                            let r = Self::toolbar_icon_btn(ui, "Markdown Split Preview", tab_md_mode == super::markdown::MdViewMode::Split, Self::draw_md_split_icon);
+                                            if r.clicked() { next_md_mode = Some(super::markdown::MdViewMode::Split); }
+                                            r.context_menu(|ui| draw_tb_menu(ui, &mut show_split, &mut show_md_edit, &mut show_md_split, &mut show_md_prev, &mut show_run, &mut show_debug, &mut btn_changed));
+                                        }
+                                        if show_md_edit {
+                                            let r = Self::toolbar_icon_btn(ui, "Markdown Edit", tab_md_mode == super::markdown::MdViewMode::Edit, Self::draw_md_edit_icon);
+                                            if r.clicked() { next_md_mode = Some(super::markdown::MdViewMode::Edit); }
+                                            r.context_menu(|ui| draw_tb_menu(ui, &mut show_split, &mut show_md_edit, &mut show_md_split, &mut show_md_prev, &mut show_run, &mut show_debug, &mut btn_changed));
+                                        }
+                                    }
+                                    if is_bat && show_run {
+                                        let r = Self::toolbar_icon_btn(ui, "Run Batch File in Terminal", false, icons::draw_play_icon);
+                                        if r.clicked() { ctx.data_mut(|d| d.insert_temp(Id::new("trigger_run_bat"), true)); }
+                                        r.context_menu(|ui| draw_tb_menu(ui, &mut show_split, &mut show_md_edit, &mut show_md_split, &mut show_md_prev, &mut show_run, &mut show_debug, &mut btn_changed));
+                                    }
+                                    if is_buildable && show_run {
+                                        let r = Self::toolbar_icon_btn(ui, "Build & Run File in Terminal", false, icons::draw_play_icon);
+                                        if r.clicked() { ctx.data_mut(|d| d.insert_temp(Id::new("trigger_build_run"), true)); }
+                                        r.context_menu(|ui| draw_tb_menu(ui, &mut show_split, &mut show_md_edit, &mut show_md_split, &mut show_md_prev, &mut show_run, &mut show_debug, &mut btn_changed));
+                                    }
+                                    if is_py {
+                                        if show_run {
+                                            let r = Self::toolbar_icon_btn(ui, "Run Python File in Terminal", false, icons::draw_play_icon);
+                                            if r.clicked() { run_clicked = true; }
+                                            r.context_menu(|ui| draw_tb_menu(ui, &mut show_split, &mut show_md_edit, &mut show_md_split, &mut show_md_prev, &mut show_run, &mut show_debug, &mut btn_changed));
+                                        }
+                                        if show_debug {
+                                            let (dr, dresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                                            if dresp.hovered() {
+                                                ui.painter().rect_filled(dr, Rounding::same(4.0), theme::BG_HOVER);
+                                            }
+                                            let dcol = if dresp.hovered() { theme::TEXT_BRIGHT } else { theme::ACCENT_YELLOW };
+                                            let c = dr.center();
+                                            let p = ui.painter();
+                                            let s = Stroke::new(1.15_f32, dcol);
+                                            p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, 1.0), Vec2::new(6.2, 7.6)), Rounding::same(3.0), s);
+                                            p.line_segment([c + Vec2::new(-3.0, -3.0), c + Vec2::new(-4.8, -5.0)], s);
+                                            p.line_segment([c + Vec2::new(3.0, -3.0), c + Vec2::new(4.8, -5.0)], s);
+                                            p.line_segment([c + Vec2::new(-3.2, 0.5), c + Vec2::new(-5.5, 0.5)], s);
+                                            p.line_segment([c + Vec2::new(3.2, 0.5), c + Vec2::new(5.5, 0.5)], s);
+                                            p.line_segment([c + Vec2::new(-3.0, 3.2), c + Vec2::new(-5.0, 4.6)], s);
+                                            p.line_segment([c + Vec2::new(3.0, 3.2), c + Vec2::new(5.0, 4.6)], s);
+                                            let dresp = dresp.on_hover_text("Debug Python File (pdb)");
+                                            if dresp.clicked() {
+                                                run_clicked = false;
+                                                ctx.data_mut(|d| d.insert_temp(Id::new("trigger_debug_py"), true));
+                                            }
+                                            dresp.context_menu(|ui| draw_tb_menu(ui, &mut show_split, &mut show_md_edit, &mut show_md_split, &mut show_md_prev, &mut show_run, &mut show_debug, &mut btn_changed));
+                                        }
+                                        if has_cells
+                                            && ui
+                                                .add(egui::Button::new(RichText::new("Run Cell").size(10.5).color(theme::ACCENT_GREEN)).fill(theme::BG_HOVER).rounding(Rounding::same(3.0)))
+                                                .on_hover_text("Run current # %% cell in Terminal")
+                                                .clicked()
+                                        {
+                                            ctx.data_mut(|d| d.insert_temp(Id::new("trigger_run_cell"), true));
+                                        }
+                                        if is_test_file
+                                            && ui
+                                                .add(egui::Button::new(RichText::new("Test").size(10.5).color(theme::ACCENT_BLUE)).fill(theme::BG_HOVER).rounding(Rounding::same(3.0)))
+                                                .on_hover_text("Run pytest on this file")
+                                                .clicked()
+                                        {
+                                            ctx.data_mut(|d| d.insert_temp(Id::new("trigger_pytest"), true));
+                                        }
+                                    }
+                                });
+                            });
+                        }
+                    }
+                }
+
                 if let Some(idx) = select_idx {
                     self.active_tab_idx = Some(idx);
+                    self.agent_settings_active = false;
                     self.ai_inline_open = false;
                     self.ai_inline_rx = None;
                     self.ai_inline_loading = false;
@@ -7733,34 +8127,38 @@ impl EditorApp {
                 if let Some(idx) = close_idx {
                     self.close_tab(idx);
                 }
+                if select_agent_settings {
+                    self.agent_settings_active = true;
+                }
+                if close_agent_settings {
+                    self.agent_settings_open = false;
+                    self.agent_settings_active = false;
+                }
+                if self.agent_settings_active && self.agent_settings_open {
+                    let accent = self.settings.accent_color();
+                    let open_ai = self
+                        .agent
+                        .draw_settings_tab(ui, &mut self.settings.ai_config, accent);
+                    if open_ai {
+                        self.settings_open = true;
+                        self.settings.category = SettingsCategory::AIProviders;
+                    }
+                    return;
+                }
 
                 let Some(active_idx) = self.active_tab_idx else {
                     return;
                 };
 
-                // 2. Breadcrumb Path Bar (25px) + symbol trail + smart-import quick fix + Split & Run buttons
+                // 2. Clean Breadcrumb Path Bar (25px) + symbol trail + optional quick-fix button
                 let mut apply_quick_fix: Option<String> = None;
-                let mut toggle_split = false;
-                let mut toggle_web_preview = false;
-                let mut unfold_all = false;
                 let mut jump_sym_line: Option<usize> = None;
-                let mut next_md_mode: Option<super::markdown::MdViewMode> = None;
                 let active_quick_fix: Option<String> = self
                     .diagnostics
                     .items_for(&self.open_tabs[active_idx].path)
                     .find_map(|d| d.quick_fix_import.clone());
-                let mut btn_changed = false;
-                let (mut show_split, mut show_md_edit, mut show_md_split, mut show_md_prev, mut show_run, mut show_debug) = (
-                    self.settings.show_btn_split,
-                    self.settings.show_btn_md_edit,
-                    self.settings.show_btn_md_split,
-                    self.settings.show_btn_md_preview,
-                    self.settings.show_btn_run,
-                    self.settings.show_btn_debug,
-                );
-                let run_clicked = {
+                {
                     let tab = &self.open_tabs[active_idx];
-                    let mut run = false;
                     let bc_rect = Rect::from_min_size(
                         ui.cursor().left_top(),
                         Vec2::new(ui.available_width(), 25.0),
@@ -7772,40 +8170,6 @@ impl EditorApp {
                         Id::new("breadcrumb_toolbar_bg_ctx"),
                         Sense::click(),
                     );
-                    let draw_tb_menu = |ui: &mut egui::Ui,
-                                        ss: &mut bool,
-                                        me: &mut bool,
-                                        ms: &mut bool,
-                                        mp: &mut bool,
-                                        rn: &mut bool,
-                                        db: &mut bool,
-                                        changed: &mut bool| {
-                        ui.set_min_width(175.0);
-                        ui.label(
-                            RichText::new("Toolbar Buttons")
-                                .size(10.5)
-                                .color(theme::TEXT_DIM),
-                        );
-                        ui.separator();
-                        *changed |= ui.checkbox(me, "Markdown Edit").changed();
-                        *changed |= ui.checkbox(ms, "Markdown Split").changed();
-                        *changed |= ui.checkbox(mp, "Markdown Preview").changed();
-                        ui.separator();
-                        *changed |= ui.checkbox(ss, "Split Editor").changed();
-                        *changed |= ui.checkbox(rn, "Run (Play)").changed();
-                        *changed |= ui.checkbox(db, "Debug").changed();
-                        ui.separator();
-                        if ui.button("Show All Buttons").clicked() {
-                            *ss = true;
-                            *me = true;
-                            *ms = true;
-                            *mp = true;
-                            *rn = true;
-                            *db = true;
-                            *changed = true;
-                            ui.close_menu();
-                        }
-                    };
                     bc_bg_resp.context_menu(|ui| {
                         draw_tb_menu(
                             ui,
@@ -7824,7 +8188,6 @@ impl EditorApp {
                         .rev()
                         .find(|s| s.line <= tab.cursor_line)
                         .map(|s| s.name.clone());
-                    let has_folds = !tab.folded_lines.is_empty();
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bc_rect), |ui| {
                         ui.horizontal_centered(|ui| {
                             ui.add_space(12.0);
@@ -7886,67 +8249,9 @@ impl EditorApp {
                                     },
                                 );
                             }
-
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.add_space(10.0);
-                                if matches!(self.open_tabs[active_idx].path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str(), "html" | "htm") {
-                                    if Self::toolbar_icon_btn(ui, "Web Preview (Ctrl+Shift+W)", self.web_preview_open, Self::draw_md_split_icon).clicked() {
-                                        toggle_web_preview = true;
-                                    }
-                                }
-                                // Split editor toggle button
-                                if show_split {
-                                    let r = Self::toolbar_icon_btn(
-                                        ui,
-                                        "Toggle Split Editor (Ctrl+\\)",
-                                        false,
-                                        |u, c, col| {
-                                            let p = u.painter();
-                                            let st = Stroke::new(1.15_f32, col);
-                                            let r = Rect::from_center_size(c, Vec2::new(12.0, 10.0));
-                                            p.rect_stroke(r, Rounding::same(1.5), st);
-                                            p.line_segment(
-                                                [Pos2::new(c.x, r.top()), Pos2::new(c.x, r.bottom())],
-                                                st,
-                                            );
-                                        },
-                                    );
-                                    if r.clicked() {
-                                        toggle_split = true;
-                                    }
-                                    r.context_menu(|ui| {
-                                        draw_tb_menu(
-                                            ui,
-                                            &mut show_split,
-                                            &mut show_md_edit,
-                                            &mut show_md_split,
-                                            &mut show_md_prev,
-                                            &mut show_run,
-                                            &mut show_debug,
-                                            &mut btn_changed,
-                                        );
-                                    });
-                                }
-                                if has_folds
-                                    && Self::toolbar_icon_btn(
-                                        ui,
-                                        "Unfold All",
-                                        false,
-                                        |u, c, col| {
-                                            let p = u.painter();
-                                            let st = Stroke::new(1.25_f32, col);
-                                            // Diverging up/down chevrons representing Unfold All
-                                            p.line_segment([c + Vec2::new(-3.6, -1.6), c + Vec2::new(0.0, -4.8)], st);
-                                            p.line_segment([c + Vec2::new(0.0, -4.8), c + Vec2::new(3.6, -1.6)], st);
-                                            p.line_segment([c + Vec2::new(-3.6, 1.6), c + Vec2::new(0.0, 4.8)], st);
-                                            p.line_segment([c + Vec2::new(0.0, 4.8), c + Vec2::new(3.6, 1.6)], st);
-                                        },
-                                    )
-                                    .clicked()
-                                {
-                                    unfold_all = true;
-                                }
-                                if let Some(ref stmt) = active_quick_fix {
+                            if let Some(ref stmt) = active_quick_fix {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.add_space(10.0);
                                     if ui
                                         .add(
                                             egui::Button::new(
@@ -7962,270 +8267,11 @@ impl EditorApp {
                                     {
                                         apply_quick_fix = Some(stmt.clone());
                                     }
-                                }
-                                let is_py = tab
-                                    .path
-                                    .extension()
-                                    .and_then(|e| e.to_str())
-                                    .map(|e| e.eq_ignore_ascii_case("py"))
-                                    .unwrap_or(false);
-                                let is_md = tab
-                                    .path
-                                    .extension()
-                                    .and_then(|e| e.to_str())
-                                    .map(|e| {
-                                        e.eq_ignore_ascii_case("md")
-                                            || e.eq_ignore_ascii_case("markdown")
-                                    })
-                                    .unwrap_or(false);
-                                if is_md {
-                                    if show_md_prev {
-                                        let r = Self::toolbar_icon_btn(
-                                            ui,
-                                            "Markdown Preview",
-                                            tab.md_mode == super::markdown::MdViewMode::Preview,
-                                            Self::draw_md_preview_icon,
-                                        );
-                                        if r.clicked() {
-                                            next_md_mode = Some(super::markdown::MdViewMode::Preview);
-                                        }
-                                        r.context_menu(|ui| {
-                                            draw_tb_menu(
-                                                ui,
-                                                &mut show_split,
-                                                &mut show_md_edit,
-                                                &mut show_md_split,
-                                                &mut show_md_prev,
-                                                &mut show_run,
-                                                &mut show_debug,
-                                                &mut btn_changed,
-                                            );
-                                        });
-                                    }
-                                    if show_md_split {
-                                        let r = Self::toolbar_icon_btn(
-                                            ui,
-                                            "Markdown Split Preview",
-                                            tab.md_mode == super::markdown::MdViewMode::Split,
-                                            Self::draw_md_split_icon,
-                                        );
-                                        if r.clicked() {
-                                            next_md_mode = Some(super::markdown::MdViewMode::Split);
-                                        }
-                                        r.context_menu(|ui| {
-                                            draw_tb_menu(
-                                                ui,
-                                                &mut show_split,
-                                                &mut show_md_edit,
-                                                &mut show_md_split,
-                                                &mut show_md_prev,
-                                                &mut show_run,
-                                                &mut show_debug,
-                                                &mut btn_changed,
-                                            );
-                                        });
-                                    }
-                                    if show_md_edit {
-                                        let r = Self::toolbar_icon_btn(
-                                            ui,
-                                            "Markdown Edit",
-                                            tab.md_mode == super::markdown::MdViewMode::Edit,
-                                            Self::draw_md_edit_icon,
-                                        );
-                                        if r.clicked() {
-                                            next_md_mode = Some(super::markdown::MdViewMode::Edit);
-                                        }
-                                        r.context_menu(|ui| {
-                                            draw_tb_menu(
-                                                ui,
-                                                &mut show_split,
-                                                &mut show_md_edit,
-                                                &mut show_md_split,
-                                                &mut show_md_prev,
-                                                &mut show_run,
-                                                &mut show_debug,
-                                                &mut btn_changed,
-                                            );
-                                        });
-                                    }
-                                }
-                                let is_bat = tab
-                                    .path
-                                    .extension()
-                                    .and_then(|e| e.to_str())
-                                    .map(|e| {
-                                        e.eq_ignore_ascii_case("bat")
-                                            || e.eq_ignore_ascii_case("cmd")
-                                    })
-                                    .unwrap_or(false);
-                                if is_bat && show_run {
-                                    let r = Self::toolbar_icon_btn(
-                                        ui,
-                                        "Run Batch File in Terminal",
-                                        false,
-                                        icons::draw_play_icon,
-                                    );
-                                    if r.clicked() {
-                                        ctx.data_mut(|d| {
-                                            d.insert_temp(Id::new("trigger_run_bat"), true)
-                                        });
-                                    }
-                                    r.context_menu(|ui| {
-                                        draw_tb_menu(
-                                            ui,
-                                            &mut show_split,
-                                            &mut show_md_edit,
-                                            &mut show_md_split,
-                                            &mut show_md_prev,
-                                            &mut show_run,
-                                            &mut show_debug,
-                                            &mut btn_changed,
-                                        );
-                                    });
-                                }
-                                let is_buildable = !is_py
-                                    && !is_bat
-                                    && tab
-                                        .path
-                                        .extension()
-                                        .and_then(|e| e.to_str())
-                                        .map(|e| {
-                                            matches!(
-                                                e.to_ascii_lowercase().as_str(),
-                                                "c" | "cpp" | "cc" | "cxx" | "rs" | "go" | "java" | "js" | "mjs" | "ts"
-                                            )
-                                        })
-                                        .unwrap_or(false);
-                                if is_buildable && show_run {
-                                    let r = Self::toolbar_icon_btn(
-                                        ui,
-                                        "Build & Run File in Terminal",
-                                        false,
-                                        icons::draw_play_icon,
-                                    );
-                                    if r.clicked() {
-                                        ctx.data_mut(|d| {
-                                            d.insert_temp(Id::new("trigger_build_run"), true)
-                                        });
-                                    }
-                                    r.context_menu(|ui| {
-                                        draw_tb_menu(
-                                            ui,
-                                            &mut show_split,
-                                            &mut show_md_edit,
-                                            &mut show_md_split,
-                                            &mut show_md_prev,
-                                            &mut show_run,
-                                            &mut show_debug,
-                                            &mut btn_changed,
-                                        );
-                                    });
-                                }
-                                if is_py {
-                                    if show_run {
-                                        let r = Self::toolbar_icon_btn(
-                                            ui,
-                                            "Run Python File in Terminal",
-                                            false,
-                                            icons::draw_play_icon,
-                                        );
-                                        if r.clicked() {
-                                            run = true;
-                                        }
-                                        r.context_menu(|ui| {
-                                            draw_tb_menu(
-                                                ui,
-                                                &mut show_split,
-                                                &mut show_md_edit,
-                                                &mut show_md_split,
-                                                &mut show_md_prev,
-                                                &mut show_run,
-                                                &mut show_debug,
-                                                &mut btn_changed,
-                                            );
-                                        });
-                                    }
-                                    if show_debug {
-                                        let (dr, dresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-                                        if dresp.hovered() {
-                                            ui.painter().rect_filled(dr, Rounding::same(4.0), theme::BG_HOVER);
-                                        }
-                                        let dcol = if dresp.hovered() { theme::TEXT_BRIGHT } else { theme::ACCENT_YELLOW };
-                                        let c = dr.center();
-                                        let p = ui.painter();
-                                        let s = Stroke::new(1.15_f32, dcol);
-                                        p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, 1.0), Vec2::new(6.2, 7.6)), Rounding::same(3.0), s);
-                                        p.line_segment([c + Vec2::new(-3.0, -3.0), c + Vec2::new(-4.8, -5.0)], s);
-                                        p.line_segment([c + Vec2::new(3.0, -3.0), c + Vec2::new(4.8, -5.0)], s);
-                                        p.line_segment([c + Vec2::new(-3.2, 0.5), c + Vec2::new(-5.5, 0.5)], s);
-                                        p.line_segment([c + Vec2::new(3.2, 0.5), c + Vec2::new(5.5, 0.5)], s);
-                                        p.line_segment([c + Vec2::new(-3.0, 3.2), c + Vec2::new(-5.0, 4.6)], s);
-                                        p.line_segment([c + Vec2::new(3.0, 3.2), c + Vec2::new(5.0, 4.6)], s);
-                                        let dresp = dresp.on_hover_text("Debug Python File (pdb)");
-                                        if dresp.clicked() {
-                                            run = false;
-                                            ctx.data_mut(|d| d.insert_temp(Id::new("trigger_debug_py"), true));
-                                        }
-                                        dresp.context_menu(|ui| {
-                                            draw_tb_menu(
-                                                ui,
-                                                &mut show_split,
-                                                &mut show_md_edit,
-                                                &mut show_md_split,
-                                                &mut show_md_prev,
-                                                &mut show_run,
-                                                &mut show_debug,
-                                                &mut btn_changed,
-                                            );
-                                        });
-                                    }
-                                    if tab.content.contains("# %%")
-                                        && ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new("Run Cell")
-                                                        .size(11.0)
-                                                        .color(theme::ACCENT_GREEN),
-                                                )
-                                                .fill(theme::BG_HOVER)
-                                                .rounding(Rounding::same(3.0)),
-                                            )
-                                            .on_hover_text("Run current # %% cell in Terminal")
-                                            .clicked()
-                                    {
-                                        ctx.data_mut(|d| d.insert_temp(Id::new("trigger_run_cell"), true));
-                                    }
-                                    let is_test_file = tab
-                                        .path
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .is_some_and(|n| {
-                                            let l = n.to_lowercase();
-                                            (l.starts_with("test_") && l.ends_with(".py"))
-                                                || l.ends_with("_test.py")
-                                        });
-                                    if is_test_file
-                                        && ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new("Test")
-                                                        .size(11.0)
-                                                        .color(theme::ACCENT_BLUE),
-                                                )
-                                                .fill(theme::BG_HOVER)
-                                                .rounding(Rounding::same(3.0)),
-                                            )
-                                            .on_hover_text("Run pytest on this file")
-                                            .clicked()
-                                    {
-                                        ctx.data_mut(|d| d.insert_temp(Id::new("trigger_pytest"), true));
-                                    }
-                                }
-                            });
+                                });
+                            }
                         });
                     });
-                    run
-                };
+                }
                 if btn_changed {
                     self.settings.show_btn_split = show_split;
                     self.settings.show_btn_md_edit = show_md_edit;
@@ -8565,7 +8611,7 @@ impl EditorApp {
                     None
                 };
                 let show_mm = self.settings.show_minimap && body_rect.width() > 340.0;
-                let mm_col_w = if show_mm { 96.0_f32 } else { 0.0_f32 };
+                let mm_col_w = if show_mm { 62.0_f32 } else { 0.0_f32 };
                 let code_area_rect = Rect::from_min_max(
                     body_rect.left_top(),
                     Pos2::new((body_rect.right() - mm_col_w).max(body_rect.left() + 180.0), body_rect.bottom()),
@@ -10304,9 +10350,9 @@ impl EditorApp {
                 let (cur_scroll_y, editor_view_h, editor_content_h, ai_accept_inline, ai_close_inline, ai_submit_inline) = scroll_metrics;
                 if show_mm && mm_rect.width() > 24.0 && mm_rect.height() > 24.0 {
                     let pal = theme::palette();
-                    let mm_font_size = 2.5_f32;
-                    let mm_line_h = 3.4_f32;
-                    let mm_pad_x = 4.0_f32;
+                    let mm_font_size = 1.75_f32;
+                    let mm_line_h = 2.4_f32;
+                    let mm_pad_x = 3.0_f32;
                     let mm_pad_y = 4.0_f32;
                     let mm_view_h = (mm_rect.height() - mm_pad_y * 2.0).max(20.0);
                     let total_lines = tab.cached_line_count.max(1);
@@ -11918,6 +11964,7 @@ impl eframe::App for EditorApp {
         self.terminal.kill_running();
         self.coder_pty.stop();
         self.settings.local_ai.shutdown_owned();
+        self.agent.save_sessions();
         if self.auto_save {
             self.save_all_tabs();
         }
@@ -11977,6 +12024,7 @@ impl EditorApp {
         }
         if let Some(pos) = self.open_tabs.iter().position(|t| t.path == path) {
             self.active_tab_idx = Some(pos);
+            self.agent_settings_active = false;
         }
 
         // Detect conflict if file changed on disk after AI read it.
@@ -12571,7 +12619,7 @@ fn save_window_state() {
 
 pub fn run() {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Editor")
+        .with_title("Rusty Coder")
         .with_decorations(false)
         .with_icon(theme::build_app_icon())
         .with_inner_size([1150.0, 680.0])
@@ -12587,7 +12635,7 @@ pub fn run() {
     };
 
     eframe::run_native(
-        "Editor",
+        "Rusty Coder",
         options,
         Box::new(|cc| {
             theme::apply_theme(&cc.egui_ctx);
@@ -12596,5 +12644,5 @@ pub fn run() {
             Ok(Box::new(app))
         }),
     )
-    .expect("Failed to run Editor");
+    .expect("Failed to run Rusty Coder");
 }

@@ -59,6 +59,7 @@ impl DiffAnimSpeed {
         }
     }
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Self::Slow => "Slow",
@@ -231,6 +232,7 @@ pub enum BlockApplyStatus {
 }
 
 impl BlockApplyStatus {
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Self::Applying => "Applying…",

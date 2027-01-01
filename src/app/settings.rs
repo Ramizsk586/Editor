@@ -751,16 +751,16 @@ impl EditorSettings {
             theme::mix_color(pal.bg_card, pal.border_strong, 0.35)
         };
         let row_pad_y = match self.ui_density.as_str() {
-            "compact" => 8.0_f32,
-            "spacious" => 15.0_f32,
-            _ => 11.5_f32,
+            "compact" => 6.0_f32,
+            "spacious" => 12.0_f32,
+            _ => 8.5_f32,
         };
 
         let full_rect = ui.available_rect_before_wrap();
         ui.painter()
             .rect_filled(full_rect, Rounding::same(7.0), bg_main);
 
-        let nav_w = 220.0_f32.min(full_rect.width() * 0.34).max(162.0);
+        let nav_w = 200.0_f32.min(full_rect.width() * 0.32).max(156.0);
         let nav_rect = Rect::from_min_max(
             full_rect.left_top(),
             Pos2::new(full_rect.left() + nav_w, full_rect.bottom()),
@@ -1052,25 +1052,25 @@ impl EditorSettings {
 
             // Content header bar with title + subtitle + hairline divider
             let (hr, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 64.0), Sense::hover());
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 54.0), Sense::hover());
             ui.painter().text(
-                Pos2::new(hr.left() + 28.0, hr.top() + 22.0),
+                Pos2::new(hr.left() + 22.0, hr.top() + 19.0),
                 Align2::LEFT_CENTER,
                 header_title,
-                FontId::proportional(16.5),
+                FontId::proportional(15.5),
                 text_bright,
             );
             ui.painter().text(
-                Pos2::new(hr.left() + 28.0, hr.top() + 42.0),
+                Pos2::new(hr.left() + 22.0, hr.top() + 37.0),
                 Align2::LEFT_CENTER,
                 &header_sub,
-                FontId::proportional(11.4),
+                FontId::proportional(11.0),
                 text_muted,
             );
             ui.painter().line_segment(
                 [
-                    Pos2::new(hr.left() + 28.0, hr.bottom() - 1.0),
-                    Pos2::new(hr.right() - 28.0, hr.bottom() - 1.0),
+                    Pos2::new(hr.left() + 22.0, hr.bottom() - 1.0),
+                    Pos2::new(hr.right() - 22.0, hr.bottom() - 1.0),
                 ],
                 Stroke::new(1.0_f32, divider_col),
             );
@@ -1138,20 +1138,20 @@ impl EditorSettings {
             }
             let _ = &mut close_page;
 
-            // Scrollable main settings body
+            // Scrollable main settings body (compact margins + clean scrollbar gutter)
             Frame::none()
                 .inner_margin(Margin {
-                    left: 28.0,
-                    right: 28.0,
-                    top: 14.0,
-                    bottom: 22.0,
+                    left: 22.0,
+                    right: 14.0,
+                    top: 10.0,
+                    bottom: 16.0,
                 })
                 .show(ui, |ui| {
-                    egui::ScrollArea::both()
+                    egui::ScrollArea::vertical()
                         .id_salt("settings_redesign_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            let body_w = (ui.available_width() - 6.0).max(560.0);
+                            let body_w = (ui.available_width() - 12.0).max(480.0);
                             ui.set_min_width(body_w);
                             ui.set_max_width(body_w);
 
@@ -2453,54 +2453,156 @@ impl EditorSettings {
 
                             // --------- ABOUT ---------
                             if (self.category == SettingsCategory::About && !searching)
-                                || (searching && match_q("about version editor rust eframe github config reset defaults diagnostics export"))
+                                || (searching && match_q("about version editor rust eframe github releases config reset defaults diagnostics export"))
                             {
                                 any_section_shown = true;
                                 if searching {
                                     ui.add_space(12.0);
                                     draw_section_header(ui, "About", &pal);
                                 }
-                                // Hero identity card
-                                Frame::none()
+                                let active_theme_name = if pal.is_light {
+                                    LIGHT_THEMES.get(self.light_theme_idx).copied().unwrap_or(LIGHT_THEMES[0])
+                                } else {
+                                    COLOR_THEMES.get(self.color_theme_idx).copied().unwrap_or(COLOR_THEMES[0])
+                                };
+                                let accent_name = ACCENT_NAMES.get(self.accent_idx).copied().unwrap_or("Mint Green");
+                                let (sec_ok, sec_tot) = self.security_score();
+
+                                // Hero identity card with accent stripe and proper vector icon links
+                                let hero_resp = Frame::none()
                                     .fill(bg_card)
                                     .stroke(Stroke::new(1.0_f32, card_border))
                                     .rounding(Rounding::same(12.0))
-                                    .inner_margin(Margin::symmetric(20.0, 18.0))
+                                    .inner_margin(Margin::symmetric(22.0, 20.0))
                                     .show(ui, |ui| {
-                                        ui.set_width(body_w - 40.0);
+                                        ui.set_width(body_w - 44.0);
                                         ui.horizontal(|ui| {
-                                            let (br, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-                                            icons::draw_app_badge(ui, br.center(), 38.0);
-                                            ui.add_space(10.0);
+                                            let (br, _) = ui.allocate_exact_size(Vec2::splat(54.0), Sense::hover());
+                                            ui.painter().rect_filled(
+                                                br,
+                                                Rounding::same(13.0),
+                                                Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 20),
+                                            );
+                                            icons::draw_app_badge(ui, br.center(), 44.0);
+                                            ui.add_space(12.0);
                                             ui.vertical(|ui| {
                                                 ui.horizontal(|ui| {
                                                     ui.label(
-                                                        RichText::new("Editor")
-                                                            .size(17.5)
+                                                        RichText::new("Rusty Coder")
+                                                            .size(19.0)
                                                             .strong()
                                                             .color(text_bright),
                                                     );
                                                     draw_badge_pill(ui, "v0.0.1-beta", accent);
+                                                    draw_badge_pill(ui, "Windows x64", text_muted);
                                                 });
+                                                ui.add_space(2.0);
                                                 ui.label(
-                                                    RichText::new("Native desktop code editor with integrated terminal, notebooks, and AI workflows.")
-                                                        .size(11.8)
+                                                    RichText::new("Lightweight native code editor with integrated terminal, notebooks, and AI workflows.")
+                                                        .size(11.9)
                                                         .color(text_muted),
                                                 );
+                                                ui.add_space(10.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                                                    let draw_link_pill = |ui: &mut egui::Ui, id_s: &str, label: &str, url: &str, is_gh: bool| {
+                                                        let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(11.3), text_bright);
+                                                        let w = g.size().x + 48.0;
+                                                        let (lr, lresp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
+                                                        let fill = if lresp.hovered() {
+                                                            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 30)
+                                                        } else {
+                                                            subtle_btn_bg
+                                                        };
+                                                        let br_c = if lresp.hovered() { accent } else { card_border };
+                                                        ui.painter().rect_filled(lr, Rounding::same(7.0), fill);
+                                                        ui.painter().rect_stroke(lr, Rounding::same(7.0), Stroke::new(1.0_f32, br_c));
+                                                        let ic_c = if lresp.hovered() { accent } else { text_primary };
+                                                        if is_gh {
+                                                            icons::draw_github_icon_bg(ui, Pos2::new(lr.left() + 14.0, lr.center().y), ic_c, fill);
+                                                        } else {
+                                                            icons::draw_globe_icon(ui, Pos2::new(lr.left() + 14.0, lr.center().y), ic_c);
+                                                        }
+                                                        ui.painter().galley(
+                                                            Pos2::new(lr.left() + 26.0, lr.center().y - g.size().y * 0.5),
+                                                            g,
+                                                            text_bright,
+                                                        );
+                                                        icons::draw_arrow_right_small(ui, Pos2::new(lr.right() - 12.0, lr.center().y), if lresp.hovered() { accent } else { text_dim });
+                                                        if lresp.hovered() {
+                                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                                        }
+                                                        let _ = ui.make_persistent_id(id_s);
+                                                        if lresp.on_hover_text(url).clicked() {
+                                                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                                                        }
+                                                    };
+                                                    draw_link_pill(ui, "about_gh_link", "GitHub Repo", "https://github.com/Ramizsk586/Editor", true);
+                                                    draw_link_pill(ui, "about_rel_link", "Release Notes", "https://github.com/Ramizsk586/Editor/releases", false);
+                                                });
                                             });
                                         });
-                                        ui.add_space(12.0);
+                                        ui.add_space(14.0);
+                                        draw_row_divider(ui, divider_col);
+                                        ui.add_space(10.0);
                                         ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                                            for tech in ["Rust 2021", "eframe 0.30", "portable-pty", "vt100", "serde_json"] {
+                                            for tech in ["Rust 2021", "eframe 0.30", "portable-pty", "vt100", "serde_json", "arboard"] {
                                                 draw_badge_pill(ui, tech, text_muted);
                                             }
-                ui.hyperlink_to(
-                    RichText::new("GitHub →").size(11.2).color(accent),
-                    "https://github.com/Ramizsk586/Editor",
-                );
                                         });
                                     });
+                                // Subtle accent top stripe inside the hero card
+                                let hr_rect = hero_resp.response.rect;
+                                ui.painter().rect_filled(
+                                    Rect::from_min_size(
+                                        Pos2::new(hr_rect.left() + 18.0, hr_rect.top()),
+                                        Vec2::new((hr_rect.width() - 36.0).max(20.0), 2.5),
+                                    ),
+                                    Rounding::same(1.5),
+                                    accent.gamma_multiply(0.75),
+                                );
+
+                                ui.add_space(16.0);
+                                // 3-column interactive quick stats strip
+                                let sgap = 12.0_f32;
+                                let sw = ((body_w - sgap * 2.0) / 3.0).max(140.0);
+                                let mut jump_cat: Option<SettingsCategory> = None;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(sgap, 0.0);
+                                    for (cid, label, value, sub, cat, col) in [
+                                        ("stat_themes", "Themes", "11".to_string(), format!("{active_theme_name}"), SettingsCategory::Appearance, accent),
+                                        ("stat_ai", "AI Models", self.ai_config.models.len().to_string(), if self.sec_persist_api_keys { "Keys saved locally".to_string() } else { "Session-only keys".to_string() }, SettingsCategory::AIProviders, theme::ACCENT_BLUE),
+                                        ("stat_sec", "Security", format!("{sec_ok}/{sec_tot}"), if sec_ok == sec_tot { "Hardened".to_string() } else { "Checks enabled".to_string() }, SettingsCategory::Security, if sec_ok == sec_tot { theme::ACCENT_GREEN } else { theme::ACCENT_YELLOW }),
+                                    ] {
+                                        let (sr, sresp) = ui.allocate_exact_size(Vec2::new(sw, 72.0), Sense::click());
+                                        let sbg = if sresp.hovered() { hover_bg } else { bg_card };
+                                        let sbr = if sresp.hovered() { col } else { card_border };
+                                        ui.painter().rect_filled(sr, Rounding::same(10.0), sbg);
+                                        ui.painter().rect_stroke(sr, Rounding::same(10.0), Stroke::new(1.0_f32, sbr));
+                                        let ib = Rect::from_min_size(Pos2::new(sr.left() + 14.0, sr.top() + 14.0), Vec2::splat(28.0));
+                                        ui.painter().rect_filled(ib, Rounding::same(7.0), Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 26));
+                                        match cat {
+                                            SettingsCategory::Appearance => icons::draw_palette_icon(ui, ib.center(), col),
+                                            SettingsCategory::AIProviders => icons::draw_cpu_icon(ui, ib.center(), col),
+                                            _ => icons::draw_shield_icon(ui, ib.center(), col),
+                                        }
+                                        ui.painter().text(Pos2::new(ib.right() + 10.0, ib.top() + 7.0), Align2::LEFT_CENTER, label, FontId::proportional(11.0), text_muted);
+                                        ui.painter().text(Pos2::new(ib.right() + 10.0, ib.bottom() - 5.0), Align2::LEFT_CENTER, &value, FontId::proportional(16.0), text_bright);
+                                        let sub_clip = Rect::from_min_max(Pos2::new(sr.left() + 14.0, sr.bottom() - 22.0), Pos2::new(sr.right() - 12.0, sr.bottom() - 4.0)).intersect(ui.clip_rect());
+                                        ui.painter().with_clip_rect(sub_clip).text(Pos2::new(sr.left() + 14.0, sr.bottom() - 13.0), Align2::LEFT_CENTER, &sub, FontId::proportional(10.6), text_dim);
+                                        if sresp.hovered() {
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        let _ = ui.make_persistent_id(cid);
+                                        if sresp.on_hover_text(format!("Open {label} settings")).clicked() {
+                                            jump_cat = Some(cat);
+                                        }
+                                    }
+                                });
+                                if let Some(c) = jump_cat {
+                                    self.category = c;
+                                }
 
                                 ui.add_space(18.0);
                                 draw_section_header(ui, "Configuration & Storage", &pal);
@@ -2511,87 +2613,118 @@ impl EditorSettings {
                                     .inner_margin(Margin::symmetric(16.0, 6.0))
                                     .show(ui, |ui| {
                                         ui.set_width(body_w - 32.0);
-                                        let active_theme_name = if pal.is_light {
-                                            LIGHT_THEMES.get(self.light_theme_idx).copied().unwrap_or(LIGHT_THEMES[0])
-                                        } else {
-                                            COLOR_THEMES.get(self.color_theme_idx).copied().unwrap_or(COLOR_THEMES[0])
-                                        };
-                                        for (idx, (lbl, val)) in [
-                                            ("Active Theme", active_theme_name.to_string()),
-                                            ("Accent Color", ACCENT_NAMES.get(self.accent_idx).copied().unwrap_or("Mint Green").to_string()),
-                                            ("Settings File", Self::settings_path().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "Unavailable".to_string())),
-                                            ("AI Models Config", AiConfig::config_path().to_string_lossy().to_string()),
-                                        ].iter().enumerate() {
+                                        let settings_path_s = Self::settings_path()
+                                            .map(|p| p.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| "Unavailable".to_string());
+                                        let models_path_s = AiConfig::config_path().to_string_lossy().to_string();
+                                        let rows = [
+                                            ("Active Theme", active_theme_name.to_string(), false, "theme"),
+                                            ("Accent Color", accent_name.to_string(), false, "accent"),
+                                            ("Settings File", settings_path_s.clone(), true, "settings"),
+                                            ("AI Models Config", models_path_s.clone(), true, "models"),
+                                        ];
+                                        for (idx, (lbl, val, copyable, icon_kind)) in rows.iter().enumerate() {
                                             if idx > 0 {
                                                 draw_row_divider(ui, divider_col);
                                             }
-                                            ui.horizontal(|ui| {
-                                                Frame::none().inner_margin(Margin::symmetric(0.0, 9.0)).show(ui, |ui| {
-                                                    ui.add_sized(
-                                                        [130.0, 18.0],
-                                                        egui::Label::new(
-                                                            RichText::new(*lbl).size(11.8).strong().color(text_primary),
-                                                        ),
-                                                    );
-                                                    ui.label(
-                                                        RichText::new(val).size(11.0).monospace().color(text_muted),
-                                                    );
-                                                });
-                                            });
+                                            let (rr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::hover());
+                                            let ic_pos = Pos2::new(rr.left() + 8.0, rr.center().y);
+                                            match *icon_kind {
+                                                "theme" => icons::draw_palette_icon(ui, ic_pos, accent),
+                                                "accent" => icons::draw_sparkle_icon(ui, ic_pos, accent),
+                                                "settings" => icons::draw_code_icon(ui, ic_pos, text_muted),
+                                                _ => icons::draw_cpu_icon(ui, ic_pos, text_muted),
+                                            }
+                                            ui.painter().text(
+                                                Pos2::new(rr.left() + 26.0, rr.center().y),
+                                                Align2::LEFT_CENTER,
+                                                *lbl,
+                                                FontId::proportional(12.0),
+                                                text_bright,
+                                            );
+                                            let right_limit = if *copyable { rr.right() - 32.0 } else { rr.right() - 4.0 };
+                                            let vclip = Rect::from_min_max(
+                                                Pos2::new(rr.left() + 168.0, rr.top()),
+                                                Pos2::new(right_limit.max(rr.left() + 180.0), rr.bottom()),
+                                            ).intersect(ui.clip_rect());
+                                            ui.painter().with_clip_rect(vclip).text(
+                                                Pos2::new(rr.left() + 170.0, rr.center().y),
+                                                Align2::LEFT_CENTER,
+                                                val,
+                                                FontId::monospace(11.0),
+                                                text_muted,
+                                            );
+                                            if *copyable {
+                                                let cp_r = Rect::from_center_size(Pos2::new(rr.right() - 14.0, rr.center().y), Vec2::splat(22.0));
+                                                let cp_resp = ui.interact(cp_r, Id::new(("about_copy_path", idx)), Sense::click());
+                                                if cp_resp.hovered() {
+                                                    ui.painter().rect_filled(cp_r, Rounding::same(5.0), hover_bg);
+                                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                                }
+                                                icons::draw_copy_icon(ui, cp_r.center(), if cp_resp.hovered() { text_bright } else { text_dim });
+                                                if cp_resp.on_hover_text("Copy path").clicked() {
+                                                    ui.ctx().copy_text(val.clone());
+                                                    self.settings_status_msg = Some((format!("Copied {lbl} path."), false));
+                                                }
+                                            }
                                         }
                                         draw_row_divider(ui, divider_col);
                                         ui.add_space(10.0);
                                         ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                                            let open_btn = egui::Button::new(
-                                                RichText::new("Open Config Folder").size(11.6).color(text_primary),
-                                            )
-                                            .fill(subtle_btn_bg)
-                                            .stroke(Stroke::new(1.0_f32, card_border))
-                                            .rounding(Rounding::same(7.0));
-                                            if ui.add_sized([144.0, 30.0], open_btn).clicked() {
+                                            let draw_icon_action = |ui: &mut egui::Ui, id_s: &str, label: &str, width: f32, fill: Color32, stroke_c: Color32, fg: Color32, kind: &str| -> bool {
+                                                let (br, bresp) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
+                                                let bg = if bresp.hovered() && kind != "reset_hot" { hover_bg } else { fill };
+                                                ui.painter().rect_filled(br, Rounding::same(8.0), bg);
+                                                ui.painter().rect_stroke(br, Rounding::same(8.0), Stroke::new(1.0_f32, if bresp.hovered() && kind != "reset_hot" { pal.border_strong } else { stroke_c }));
+                                                let ip = Pos2::new(br.left() + 16.0, br.center().y);
+                                                match kind {
+                                                    "folder" => icons::draw_folder_icon(ui, ip, fg),
+                                                    "copy" => icons::draw_copy_icon(ui, ip, fg),
+                                                    _ => icons::draw_toolbar_refresh(ui, ip, fg),
+                                                }
+                                                ui.painter().text(
+                                                    Pos2::new(br.left() + 30.0, br.center().y),
+                                                    Align2::LEFT_CENTER,
+                                                    label,
+                                                    FontId::proportional(11.6),
+                                                    fg,
+                                                );
+                                                if bresp.hovered() {
+                                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                                }
+                                                let _ = ui.make_persistent_id(id_s);
+                                                bresp.clicked()
+                                            };
+
+                                            if draw_icon_action(ui, "about_open_cfg", "Open Config Folder", 158.0, subtle_btn_bg, card_border, text_primary, "folder") {
                                                 if let Some(dir) = Self::settings_path().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
                                                     let _ = super::python::silent_command("explorer.exe").arg(&dir).spawn();
                                                     self.settings_status_msg = Some(("Opened config folder in Explorer.".to_string(), false));
                                                 }
                                             }
-
-                                            let copy_btn = egui::Button::new(
-                                                RichText::new("Copy Diagnostics").size(11.6).color(text_primary),
-                                            )
-                                            .fill(subtle_btn_bg)
-                                            .stroke(Stroke::new(1.0_f32, card_border))
-                                            .rounding(Rounding::same(7.0));
-                                            if ui.add_sized([132.0, 30.0], copy_btn).clicked() {
-                                                let (sc, total) = self.security_score();
+                                            if draw_icon_action(ui, "about_copy_diag", "Copy Diagnostics", 144.0, subtle_btn_bg, card_border, text_primary, "copy") {
                                                 let info = format!(
-                                                    "Editor v0.0.1-beta\nTheme: {} (light={})\nAccent: {}\nFont: {}px / Terminal: {}px\nShell: {}\nProviders: {}\nSecurity score: {}/{}\n",
+                                                    "Rusty Coder v0.0.1-beta\nTheme: {} (light={})\nAccent: {}\nFont: {}px / Terminal: {}px\nShell: {}\nProviders: {}\nSecurity score: {}/{}\n",
                                                     active_theme_name,
                                                     pal.is_light,
-                                                    ACCENT_NAMES.get(self.accent_idx).copied().unwrap_or("Mint Green"),
+                                                    accent_name,
                                                     self.font_size,
                                                     self.term_font_size,
                                                     self.term_shell,
                                                     self.ai_config.models.len(),
-                                                    sc,
-                                                    total
+                                                    sec_ok,
+                                                    sec_tot
                                                 );
                                                 ui.ctx().copy_text(info);
                                                 self.settings_status_msg = Some(("Copied non-secret diagnostics to clipboard.".to_string(), false));
                                             }
-
-                                            let rst_lbl = if self.confirm_reset_all {
-                                                "Confirm Reset All Settings"
+                                            let (rst_lbl, rst_fill, rst_stroke, rst_fg, rst_kind) = if self.confirm_reset_all {
+                                                ("Confirm Reset All Settings", theme::ACCENT_RED, theme::ACCENT_RED, Color32::WHITE, "reset_hot")
                                             } else {
-                                                "Reset All Settings"
+                                                ("Reset All Settings", subtle_btn_bg, card_border, theme::ACCENT_RED, "reset")
                                             };
-                                            let rst_btn = egui::Button::new(
-                                                RichText::new(rst_lbl).size(11.6).color(if self.confirm_reset_all { Color32::WHITE } else { theme::ACCENT_RED }),
-                                            )
-                                            .fill(if self.confirm_reset_all { theme::ACCENT_RED } else { subtle_btn_bg })
-                                            .stroke(Stroke::new(1.0_f32, if self.confirm_reset_all { theme::ACCENT_RED } else { card_border }))
-                                            .rounding(Rounding::same(7.0));
-                                            if ui.add_sized([168.0, 30.0], rst_btn).clicked() {
+                                            if draw_icon_action(ui, "about_reset_all", rst_lbl, if self.confirm_reset_all { 196.0 } else { 148.0 }, rst_fill, rst_stroke, rst_fg, rst_kind) {
                                                 if self.confirm_reset_all {
                                                     self.reset_defaults();
                                                     self.confirm_reset_all = false;
@@ -2603,11 +2736,12 @@ impl EditorSettings {
                                         });
                                         if let Some((msg, is_err)) = &self.settings_status_msg {
                                             ui.add_space(6.0);
-                                            ui.label(
-                                                RichText::new(msg)
-                                                    .size(11.2)
-                                                    .color(if *is_err { theme::ACCENT_RED } else { accent }),
-                                            );
+                                            ui.horizontal(|ui| {
+                                                let (ir, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                                let mc = if *is_err { theme::ACCENT_RED } else { accent };
+                                                icons::draw_check_icon(ui, ir.center(), mc);
+                                                ui.label(RichText::new(msg).size(11.2).color(mc));
+                                            });
                                         }
                                         ui.add_space(6.0);
                                     });

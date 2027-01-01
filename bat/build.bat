@@ -25,20 +25,21 @@ if errorlevel 1 (
     exit /b 1
 )
 
-copy /Y "target\release\editor.exe" "dist\editor.new.exe" >nul
+copy /Y "target\release\editor.exe" "dist\Rusty Coder.new.exe" >nul
 if errorlevel 1 (
-    echo Failed to stage the new editor executable.
+    echo Failed to stage the new Rusty Coder executable.
     exit /b 1
 )
 
-move /Y "dist\editor.new.exe" "dist\editor.exe" >nul
+move /Y "dist\Rusty Coder.new.exe" "dist\Rusty Coder.exe" >nul
 if errorlevel 1 (
-    echo Failed to replace dist\editor.exe. Close the editor if it is running.
-    del /Q "dist\editor.new.exe" >nul 2>nul
+    echo Failed to replace dist\Rusty Coder.exe. Close Rusty Coder if it is running.
+    del /Q "dist\Rusty Coder.new.exe" >nul 2>nul
     exit /b 1
 )
 
-echo Updated dist\editor.exe.
+if exist "dist\editor.exe" del /Q "dist\editor.exe" >nul 2>nul
+echo Updated dist\Rusty Coder.exe.
 echo Cleaning the project's Cargo build cache...
 cargo clean
 if errorlevel 1 (

@@ -198,7 +198,7 @@ impl Renderer<'_> {
                 let alt = attr(child, "alt").unwrap_or("[image]");
                 let src = attr(child, "src").unwrap_or("");
                 ui.label(
-                    RichText::new(format!("▧  {alt}  ({src})"))
+                    RichText::new(format!("[IMG]  {alt}  ({src})"))
                         .size(self.base_size)
                         .color(Color32::from_rgb(115, 145, 180)),
                 );

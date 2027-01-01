@@ -473,7 +473,7 @@ pub fn draw_editor_review(
                         } else {
                             let (pos, total) = review.pending_position_counter();
                             let (add_n, rem_n) = review.diff_counts();
-                            if ui.small_button("◀").on_hover_text("Previous chunk (Shift+F7)").clicked() {
+                            if ui.small_button("<").on_hover_text("Previous chunk (Shift+F7)").clicked() {
                                 actions.push(ReviewUiAction::PrevChunk);
                             }
                             ui.label(
@@ -482,7 +482,7 @@ pub fn draw_editor_review(
                                     .monospace()
                                     .color(text_col),
                             );
-                            if ui.small_button("▶").on_hover_text("Next chunk (F7)").clicked() {
+                            if ui.small_button(">").on_hover_text("Next chunk (F7)").clicked() {
                                 actions.push(ReviewUiAction::NextChunk);
                             }
                             ui.label(
@@ -495,7 +495,7 @@ pub fn draw_editor_review(
                             // Multi-file dropdown when more than 1 file has pending changes
                             let all_active = manager.active_reviews();
                             if all_active.len() > 1 {
-                                let files_lbl = format!("{} files ▾", all_active.len());
+                                let files_lbl = format!("{} files", all_active.len());
                                 ui.menu_button(
                                     RichText::new(files_lbl).size(11.0).color(accent),
                                     |ui| {
@@ -517,11 +517,11 @@ pub fn draw_editor_review(
                                                     actions.push(ReviewUiAction::OpenFile(fr.path.clone()));
                                                     ui.close_menu();
                                                 }
-                                                if ui.small_button("✓").on_hover_text("Accept file").clicked() {
+                                                if ui.small_button("OK").on_hover_text("Accept file").clicked() {
                                                     actions.push(ReviewUiAction::AcceptAll(fr.path.clone()));
                                                     ui.close_menu();
                                                 }
-                                                if ui.small_button("✕").on_hover_text("Reject file").clicked() {
+                                                if ui.small_button("X").on_hover_text("Reject file").clicked() {
                                                     actions.push(ReviewUiAction::RejectAll(fr.path.clone()));
                                                     ui.close_menu();
                                                 }

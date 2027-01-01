@@ -997,23 +997,27 @@ impl LocalAiManager {
             self.push_log(line);
         }
 
-        if let Some(ch) = &mut self.child {
-            if let Ok(Some(exit_status)) = ch.try_wait() {
-                if let Some(rx) = &self.log_rx {
-                    while let Ok(line) = rx.try_recv() {
-                        self.push_log(line);
-                    }
+        let exited_code = if let Some(ch) = &mut self.child {
+            ch.try_wait().ok().flatten().map(|s| s.code().unwrap_or(-1))
+        } else {
+            None
+        };
+        if let Some(code) = exited_code {
+            let mut drained = Vec::new();
+            if let Some(rx) = &self.log_rx {
+                while let Ok(line) = rx.try_recv() {
+                    drained.push(line);
                 }
-                self.push_log(format!(
-                    "[Server] Exited ({}).",
-                    exit_status.code().unwrap_or(-1)
-                ));
-                self.child = None;
-                self.log_rx = None;
-                self.loaded_model = None;
-                self.status = ServerStatus::Stopped;
-                self.status_msg = Some("Server stopped. Check Server Logs.".to_string());
             }
+            for line in drained {
+                self.push_log(line);
+            }
+            self.push_log(format!("[Server] Exited ({code})."));
+            self.child = None;
+            self.log_rx = None;
+            self.loaded_model = None;
+            self.status = ServerStatus::Stopped;
+            self.status_msg = Some("Server stopped. Check Server Logs.".to_string());
         }
 
         if self.status == ServerStatus::Starting && self.config.backend == LocalBackend::LlamaCpp {

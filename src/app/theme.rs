@@ -636,64 +636,30 @@ pub fn apply_theme_variant_ex(
     style.spacing.window_margin = Margin::same(10.0);
     style.spacing.menu_margin = Margin::symmetric(6.0, 6.0);
     style.spacing.button_padding = Vec2::new(8.0, 4.0);
-    // Subtle floating scrollbars (visible on hover/scroll, clean when idle)
+    // Modern slim floating scrollbar with reserved gutter (never overlaps content,
+    // animates smoothly on hover, leaves widgets.inactive.bg_fill untouched).
     style.spacing.scroll.floating = true;
-    style.spacing.scroll.bar_width = 5.0;
-    style.spacing.scroll.floating_width = 5.0;
-    style.spacing.scroll.bar_inner_margin = 2.0;
-    style.spacing.scroll.bar_outer_margin = 2.0;
-    style.spacing.scroll.floating_allocated_width = 0.0;
+    style.spacing.scroll.foreground_color = true;
+    style.spacing.scroll.bar_width = 7.0;
+    style.spacing.scroll.floating_width = 4.5;
+    style.spacing.scroll.bar_inner_margin = 4.0;
+    style.spacing.scroll.bar_outer_margin = 3.0;
+    style.spacing.scroll.floating_allocated_width = 14.0;
     style.spacing.scroll.dormant_background_opacity = 0.0;
-    style.spacing.scroll.dormant_handle_opacity = 0.14;
+    style.spacing.scroll.dormant_handle_opacity = 0.24;
     style.spacing.scroll.active_background_opacity = 0.04;
-    style.spacing.scroll.active_handle_opacity = 0.42;
+    style.spacing.scroll.active_handle_opacity = 0.50;
     style.spacing.scroll.interact_background_opacity = 0.08;
-    style.spacing.scroll.interact_handle_opacity = 0.65;
-    style.spacing.scroll.handle_min_length = 28.0;
+    style.spacing.scroll.interact_handle_opacity = 0.78;
+    style.spacing.scroll.handle_min_length = 34.0;
     style.interaction.tooltip_delay = 0.35;
     ctx.set_style(style);
 }
 
 pub fn build_app_icon() -> egui::IconData {
-    let size: usize = 32;
-    let mut rgba = vec![0u8; size * size * 4];
-    let r = (size / 6) as i32;
-    for y in 0..size {
-        for x in 0..size {
-            let xi = x as i32;
-            let yi = y as i32;
-            let dx = (r - xi).max(0).max(xi - (size as i32 - 1 - r));
-            let dy = (r - yi).max(0).max(yi - (size as i32 - 1 - r));
-            let idx = (y * size + x) * 4;
-            if dx * dx + dy * dy > r * r {
-                continue;
-            }
-            let bg_r = (30 + (x * 20 / size)) as u8;
-            let bg_g = (41 + (y * 30 / size)) as u8;
-            let bg_b = (59 + ((x + y) * 40 / (2 * size))) as u8;
-            let t = (size / 10).max(2);
-            let in_bar = x >= size / 4
-                && x <= 3 * size / 4
-                && ((y >= size / 4 && y <= size / 4 + t)
-                    || (y >= size / 2 - (size / 16).max(1) && y <= size / 2 + (size / 16).max(1))
-                    || (y >= 3 * size / 4 - t && y <= 3 * size / 4));
-            let in_left = x >= size / 4 && x <= size / 4 + t && y >= size / 4 && y <= 3 * size / 4;
-            if in_bar || in_left {
-                rgba[idx] = 56;
-                rgba[idx + 1] = 189;
-                rgba[idx + 2] = 248;
-                rgba[idx + 3] = 255;
-            } else {
-                rgba[idx] = bg_r;
-                rgba[idx + 1] = bg_g;
-                rgba[idx + 2] = bg_b;
-                rgba[idx + 3] = 255;
-            }
-        }
-    }
     egui::IconData {
-        rgba,
-        width: size as u32,
-        height: size as u32,
+        rgba: include_bytes!("../../assets/icon_32.rgba").to_vec(),
+        width: 32,
+        height: 32,
     }
 }

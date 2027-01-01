@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod agent_sessions;
 pub mod ai;
 pub mod coder_pty;
 pub mod diagnostics;
