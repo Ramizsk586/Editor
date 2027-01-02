@@ -321,56 +321,197 @@ pub(in crate::app::editor::languages::syntax) fn highlight_css(
     let fmt_kw = make_fmt(pal.keyword);
     let fmt_val = make_fmt(pal.decl_kw);
     let fmt_builtin = make_fmt(pal.builtin);
+    let fmt_func = make_fmt(pal.func);
     let fmt_str = make_fmt(pal.string);
     let fmt_num = make_fmt(pal.number);
     let fmt_comment = make_fmt(pal.comment);
+    let fmt_op = make_fmt(pal.op);
+    let fmt_brackets = [
+        make_fmt(pal.brackets[0]),
+        make_fmt(pal.brackets[1]),
+        make_fmt(pal.brackets[2]),
+    ];
 
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut i = 0;
+    let mut depth = 0usize;
+    let mut in_decl_val = false;
     while i < len {
         if bytes[i..].starts_with(b"/*") {
-            let s = i; i += 2;
-            while i + 1 < len && !bytes[i..].starts_with(b"*/") { i += 1; }
+            let s = i;
+            i += 2;
+            while i + 1 < len && !bytes[i..].starts_with(b"*/") {
+                i += 1;
+            }
             i = (i + 2).min(len);
+            job.append(&text[s..i], 0.0, fmt_comment.clone());
+            continue;
+        }
+        if bytes[i..].starts_with(b"//") {
+            let s = i;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
             job.append(&text[s..i], 0.0, fmt_comment.clone());
             continue;
         }
         let b = bytes[i];
         if b == b'"' || b == b'\'' {
-            let s = i; i += 1;
-            while i < len && bytes[i] != b && bytes[i] != b'\n' { i += 1; }
-            if i < len && bytes[i] == b { i += 1; }
+            let s = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 1;
+                    i += text[i..].chars().next().map_or(1, char::len_utf8);
+                    continue;
+                }
+                if bytes[i] == b || bytes[i] == b'\n' {
+                    if bytes[i] == b {
+                        i += 1;
+                    }
+                    break;
+                }
+                i += text[i..].chars().next().map_or(1, char::len_utf8);
+            }
             job.append(&text[s..i], 0.0, fmt_str.clone());
             continue;
         }
         if b == b'#' {
-            let s = i; i += 1;
-            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_') { i += 1; }
-            job.append(&text[s..i], 0.0, fmt_num.clone());
+            let s = i;
+            i += 1;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            let fmt = if in_decl_val { &fmt_num } else { &fmt_builtin };
+            job.append(&text[s..i], 0.0, fmt.clone());
             continue;
         }
         if b == b'@' {
-            let s = i; i += 1;
-            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-') { i += 1; }
+            let s = i;
+            i += 1;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-') {
+                i += 1;
+            }
             job.append(&text[s..i], 0.0, fmt_kw.clone());
             continue;
         }
-        if b.is_ascii_digit() {
+        if b == b'!' {
             let s = i;
-            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'%') { i += 1; }
+            i += 1;
+            while i < len && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            let w = &text[s..i];
+            if w.eq_ignore_ascii_case("!important") {
+                job.append(w, 0.0, fmt_kw.clone());
+            } else {
+                job.append(w, 0.0, fmt_op.clone());
+            }
+            continue;
+        }
+        if b == b'$' {
+            let s = i;
+            i += 1;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            job.append(&text[s..i], 0.0, fmt_prop.clone());
+            continue;
+        }
+        if b == b':' {
+            let s = i;
+            if i + 1 < len && bytes[i + 1] == b':' {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            if !in_decl_val
+                && i < len
+                && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'-')
+                && depth == 0
+            {
+                while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-') {
+                    i += 1;
+                }
+                job.append(&text[s..i], 0.0, fmt_kw.clone());
+            } else {
+                if depth > 0 && !in_decl_val && s + 1 == i {
+                    in_decl_val = true;
+                }
+                job.append(&text[s..i], 0.0, fmt_op.clone());
+            }
+            continue;
+        }
+        if b == b'.' && i + 1 < len && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'-')
+        {
+            let s = i;
+            i += 1;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
+            job.append(&text[s..i], 0.0, fmt_func.clone());
+            continue;
+        }
+        if matches!(b, b'{' | b'(' | b'[') {
+            job.append(&text[i..i + 1], 0.0, fmt_brackets[depth % 3].clone());
+            depth += 1;
+            if b == b'{' {
+                in_decl_val = false;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'}' | b')' | b']') {
+            depth = depth.saturating_sub(1);
+            job.append(&text[i..i + 1], 0.0, fmt_brackets[depth % 3].clone());
+            if b == b'}' {
+                in_decl_val = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b';' {
+            in_decl_val = false;
+            job.append(";", 0.0, fmt_op.clone());
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_digit() || (b == b'.' && i + 1 < len && bytes[i + 1].is_ascii_digit()) {
+            let s = i;
+            i += 1;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'%')
+            {
+                i += 1;
+            }
             job.append(&text[s..i], 0.0, fmt_num.clone());
             continue;
         }
-        if b.is_ascii_alphabetic() || b == b'-' {
+        if b.is_ascii_alphabetic() || b == b'-' || b == b'_' {
             let s = i;
-            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_') { i += 1; }
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+            {
+                i += 1;
+            }
             let w = &text[s..i];
-            let fmt = if lang_specs::CSS_PROPS.contains(&w) {
+            let next_is_paren = i < len && bytes[i] == b'(';
+            let fmt = if w.starts_with("--") || lang_specs::CSS_PROPS.contains(&w) {
                 &fmt_prop
+            } else if next_is_paren {
+                &fmt_func
             } else if spec.builtins.contains(&w) {
                 &fmt_builtin
             } else if spec.decl_kw.contains(&w) {
+                &fmt_val
+            } else if depth == 0 {
                 &fmt_val
             } else {
                 &fmt_text
@@ -407,6 +548,16 @@ pub(in crate::app::editor::languages::syntax) fn highlight_json(
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
             let s = i;
             while i < len && bytes[i] != b'\n' { i += 1; }
+            job.append(&text[s..i], 0.0, fmt_comment.clone());
+            continue;
+        }
+        if bytes[i..].starts_with(b"/*") {
+            let s = i;
+            i += 2;
+            while i + 1 < len && !bytes[i..].starts_with(b"*/") {
+                i += text[i..].chars().next().map_or(1, char::len_utf8);
+            }
+            i = (i + 2).min(len);
             job.append(&text[s..i], 0.0, fmt_comment.clone());
             continue;
         }
@@ -534,53 +685,220 @@ pub(in crate::app::editor::languages::syntax) fn highlight_markup(
     let fmt_attr = make_fmt(pal.var);
     let fmt_str = make_fmt(pal.string);
     let fmt_comment = make_fmt(pal.comment);
+    let fmt_kw = make_fmt(pal.keyword);
+    let fmt_builtin = make_fmt(pal.builtin);
+    let fmt_num = make_fmt(pal.number);
+    let fmt_op = make_fmt(pal.op);
 
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut i = 0;
     let mut in_tag = false;
+    let mut cur_tag_start = 0usize;
+    let mut cur_tag_is_close = false;
+    let mut cur_tag_name_end = 0usize;
+
     while i < len {
         if bytes[i..].starts_with(b"<!--") {
-            let s = i; i += 4;
-            while i < len && !bytes[i..].starts_with(b"-->") { i += 1; }
+            let s = i;
+            i += 4;
+            while i < len && !bytes[i..].starts_with(b"-->") {
+                i += text[i..].chars().next().map_or(1, char::len_utf8);
+            }
             i = (i + 3).min(len);
             job.append(&text[s..i], 0.0, fmt_comment.clone());
+            continue;
+        }
+        if bytes[i..].starts_with(b"<![CDATA[") {
+            let s = i;
+            i += 9;
+            while i < len && !bytes[i..].starts_with(b"]]>") {
+                i += text[i..].chars().next().map_or(1, char::len_utf8);
+            }
+            i = (i + 3).min(len);
+            job.append(&text[s..i], 0.0, fmt_builtin.clone());
+            continue;
+        }
+        if !in_tag && i + 9 <= len && bytes[i..i + 9].eq_ignore_ascii_case(b"<!doctype") {
+            let s = i;
+            i += 9;
+            while i < len && bytes[i] != b'>' {
+                i += text[i..].chars().next().map_or(1, char::len_utf8);
+            }
+            if i < len {
+                i += 1;
+            }
+            job.append(&text[s..i], 0.0, fmt_kw.clone());
             continue;
         }
         let b = bytes[i];
         if b == b'<' {
             in_tag = true;
-            let s = i; i += 1;
-            if i < len && bytes[i] == b'/' { i += 1; }
-            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b':' || bytes[i] == b'!') { i += 1; }
+            cur_tag_start = i;
+            let s = i;
+            i += 1;
+            cur_tag_is_close = i < len && bytes[i] == b'/';
+            if cur_tag_is_close {
+                i += 1;
+            }
+            let name_s = i;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric()
+                    || bytes[i] == b'-'
+                    || bytes[i] == b':'
+                    || bytes[i] == b'!'
+                    || bytes[i] == b'?')
+            {
+                i += 1;
+            }
+            cur_tag_name_end = i;
+            let _ = name_s;
             job.append(&text[s..i], 0.0, fmt_tag.clone());
             continue;
         }
-        if b == b'>' { in_tag = false; job.append(">", 0.0, fmt_tag.clone()); i += 1; continue; }
-        if b == b'"' || b == b'\'' {
-            let s = i; i += 1;
-            while i < len && bytes[i] != b && bytes[i] != b'\n' { i += 1; }
-            if i < len && bytes[i] == b { i += 1; }
+        if in_tag && bytes[i..].starts_with(b"/>") {
+            in_tag = false;
+            job.append("/>", 0.0, fmt_tag.clone());
+            i += 2;
+            continue;
+        }
+        if b == b'>' {
+            let was_in_tag = in_tag;
+            in_tag = false;
+            job.append(">", 0.0, fmt_tag.clone());
+            i += 1;
+            // Highlight embedded <style> and <script> bodies with CSS / JS / JSON highlighters!
+            if was_in_tag && !cur_tag_is_close {
+                let open_slice = &text[cur_tag_start..i];
+                let name_start = cur_tag_start + 1;
+                if name_start < cur_tag_name_end && cur_tag_name_end <= len {
+                    let tname = &bytes[name_start..cur_tag_name_end];
+                    let is_style = tname.eq_ignore_ascii_case(b"style");
+                    let is_script = tname.eq_ignore_ascii_case(b"script");
+                    if is_style || is_script {
+                        let needle: &[u8] = if is_style { b"</style" } else { b"</script" };
+                        let mut k = i;
+                        let mut quote: Option<u8> = None;
+                        let mut found = None;
+                        while k + needle.len() <= len {
+                            let kb = bytes[k];
+                            if let Some(q) = quote {
+                                if kb == b'\\' {
+                                    k += 1;
+                                    if k < len {
+                                        k += text[k..].chars().next().map_or(1, char::len_utf8);
+                                    }
+                                    continue;
+                                }
+                                if kb == q {
+                                    quote = None;
+                                }
+                                k += text[k..].chars().next().map_or(1, char::len_utf8);
+                                continue;
+                            }
+                            if kb == b'"' || kb == b'\'' || (is_script && kb == b'`') {
+                                quote = Some(kb);
+                                k += 1;
+                                continue;
+                            }
+                            if kb == b'<'
+                                && bytes[k..k + needle.len()].eq_ignore_ascii_case(needle)
+                            {
+                                let after = k + needle.len();
+                                if after == len
+                                    || matches!(
+                                        bytes[after],
+                                        b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n'
+                                    )
+                                {
+                                    found = Some(k);
+                                    break;
+                                }
+                            }
+                            k += text[k..].chars().next().map_or(1, char::len_utf8);
+                        }
+                        let body_end = found.unwrap_or(len);
+                        let body = &text[i..body_end];
+                        if !body.is_empty() {
+                            if is_style {
+                                highlight_css(job, body, pal, make_fmt);
+                            } else {
+                                let open_low = open_slice.to_ascii_lowercase();
+                                if open_low.contains("json")
+                                    || open_low.contains("importmap")
+                                    || open_low.contains("speculationrules")
+                                {
+                                    highlight_json(job, body, pal, make_fmt);
+                                } else {
+                                    super::core_langs::highlight_clike_lang(
+                                        job,
+                                        body,
+                                        pal,
+                                        make_fmt,
+                                        Language::JavaScript,
+                                    );
+                                }
+                            }
+                        }
+                        i = body_end;
+                    }
+                }
+            }
+            continue;
+        }
+        if in_tag && b == b'=' {
+            job.append("=", 0.0, fmt_op.clone());
+            i += 1;
+            continue;
+        }
+        if in_tag && (b == b'"' || b == b'\'') {
+            let s = i;
+            i += 1;
+            while i < len && bytes[i] != b && bytes[i] != b'\n' {
+                i += text[i..].chars().next().map_or(1, char::len_utf8);
+            }
+            if i < len && bytes[i] == b {
+                i += 1;
+            }
             job.append(&text[s..i], 0.0, fmt_str.clone());
             continue;
         }
         if in_tag && (b.is_ascii_alphabetic() || b == b'-') {
             let s = i;
-            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b':') { i += 1; }
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b':')
+            {
+                i += 1;
+            }
             job.append(&text[s..i], 0.0, fmt_attr.clone());
             continue;
+        }
+        if !in_tag && b == b'&' {
+            let s = i;
+            let mut k = i + 1;
+            while k < len && k - s <= 12 && (bytes[k].is_ascii_alphanumeric() || bytes[k] == b'#') {
+                k += 1;
+            }
+            if k < len && k > s + 1 && bytes[k] == b';' {
+                i = k + 1;
+                job.append(&text[s..i], 0.0, fmt_num.clone());
+                continue;
+            }
         }
         // Coalesce contiguous plain-text runs instead of allocating 1 LayoutSection per character.
         let s = i;
         while i < len {
             let nb = bytes[i];
-            if nb == b'<' || nb == b'>' || nb == b'"' || nb == b'\'' {
+            if nb == b'<' || nb == b'>' || (!in_tag && nb == b'&') {
                 break;
             }
-            if in_tag && (nb.is_ascii_alphabetic() || nb == b'-') {
+            if in_tag && (nb == b'=' || nb == b'"' || nb == b'\'' || nb.is_ascii_alphabetic() || nb == b'-' || bytes[i..].starts_with(b"/>")) {
                 break;
             }
-            i += text[i..].chars().next().unwrap().len_utf8();
+            i += text[i..].chars().next().map_or(1, char::len_utf8);
+        }
+        if i == s {
+            i += text[i..].chars().next().map_or(1, char::len_utf8);
         }
         job.append(&text[s..i], 0.0, fmt_text.clone());
     }

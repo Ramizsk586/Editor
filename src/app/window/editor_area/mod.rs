@@ -3255,26 +3255,32 @@ impl EditorApp {
                     let vis_editor_lines = (editor_view_h / line_height).max(1.0);
                     let chunk_h = (vis_editor_lines * mm_line_h).clamp(24.0, mm_view_h);
 
-                    // O(1) minimap slice capped to 120 chars/line + cached Arc<Galley>
-                    // (100x-500x faster on minified HTML/JS bundles!)
+                    // Overscanned minimap cache: bucketed to 64-line chunks with 128 lines
+                    // of headroom above and below so scrolling performs ZERO re-highlighting
+                    // and ZERO font layout until crossing a chunk boundary!
                     let mm_sig = tab.ensure_line_index();
-                    let mm_galley = if let Some((cs, s0, s1, cl, ref g)) = tab.cached_mm_galley {
-                        if cs == mm_sig && s0 == mm_start_line && s1 == mm_end_line && cl == pal.is_light {
-                            Some(std::sync::Arc::clone(g))
+                    let cached_hit = tab.cached_mm_galley.as_ref().and_then(|(cs, s0, s1, cl, g)| {
+                        if *cs == mm_sig
+                            && *cl == pal.is_light
+                            && mm_start_line >= *s0
+                            && mm_end_line <= *s1
+                        {
+                            Some((*s0, std::sync::Arc::clone(g)))
                         } else {
                             None
                         }
-                    } else {
-                        None
-                    };
-                    let mm_galley = match mm_galley {
-                        Some(g) => g,
+                    });
+                    let (mm_cache_start, mm_galley) = match cached_hit {
+                        Some(pair) => pair,
                         None => {
+                            let bucket = (mm_start_line / 64) * 64;
+                            let cache_start = bucket.saturating_sub(128);
+                            let cache_end = (mm_end_line + 128).min(cache_start + 600).min(total_lines);
                             let mut mm_slice = String::with_capacity(
-                                mm_end_line.saturating_sub(mm_start_line) * 48,
+                                cache_end.saturating_sub(cache_start) * 48,
                             );
-                            for li in mm_start_line..mm_end_line {
-                                if li > mm_start_line {
+                            for li in cache_start..cache_end {
+                                if li > cache_start {
                                     mm_slice.push('\n');
                                 }
                                 let line = tab.line_slice(li);
@@ -3288,8 +3294,50 @@ impl EditorApp {
                                     mm_slice.push_str(&line[..end]);
                                 }
                             }
-                            let mm_job = syntax::highlight_code_minimap_for(
-                                &tab.path,
+                            let base_lang = syntax::detect_language(&tab.path);
+                            let mm_lang = if base_lang == syntax::Language::HtmlXml
+                                && cache_start > 0
+                                && !mm_slice.contains("<script")
+                                && !mm_slice.contains("<style")
+                            {
+                                // Fast backward scan to detect if this minimap chunk sits
+                                // inside an HTML <script> or <style> block.
+                                let scan_lo = cache_start.saturating_sub(400);
+                                let mut detected = base_lang;
+                                for li in (scan_lo..cache_start).rev() {
+                                    let l = tab.line_slice(li);
+                                    if l.len() > 2048 {
+                                        continue;
+                                    }
+                                    let low = l.to_ascii_lowercase();
+                                    let cs_pos = low.rfind("</script");
+                                    let os_pos = low.rfind("<script");
+                                    let cy_pos = low.rfind("</style");
+                                    let oy_pos = low.rfind("<style");
+                                    let mut best: Option<(usize, syntax::Language)> = None;
+                                    for (pos, lang_opt) in [
+                                        (cs_pos, syntax::Language::HtmlXml),
+                                        (cy_pos, syntax::Language::HtmlXml),
+                                        (os_pos, syntax::Language::JavaScript),
+                                        (oy_pos, syntax::Language::Css),
+                                    ] {
+                                        if let Some(p) = pos {
+                                            if best.is_none_or(|(bp, _)| p > bp) {
+                                                best = Some((p, lang_opt));
+                                            }
+                                        }
+                                    }
+                                    if let Some((_, l_choice)) = best {
+                                        detected = l_choice;
+                                        break;
+                                    }
+                                }
+                                detected
+                            } else {
+                                base_lang
+                            };
+                            let mm_job = syntax::highlight_code_minimap_with_lang(
+                                mm_lang,
                                 &mm_slice,
                                 mm_font_size,
                                 mm_line_h,
@@ -3297,12 +3345,12 @@ impl EditorApp {
                             let g = ui.fonts(|f| f.layout_job(mm_job));
                             tab.cached_mm_galley = Some((
                                 mm_sig,
-                                mm_start_line,
-                                mm_end_line,
+                                cache_start,
+                                cache_end,
                                 pal.is_light,
                                 std::sync::Arc::clone(&g),
                             ));
-                            g
+                            (cache_start, g)
                         }
                     };
 
@@ -3357,8 +3405,11 @@ impl EditorApp {
                                 (r.bottom() - mm_pad_y).max(r.top() + mm_pad_y + 4.0),
                             ),
                         );
+                        let mm_draw_y = r.top()
+                            + mm_pad_y
+                            - ((mm_start_line - mm_cache_start) as f32 * mm_line_h + mm_sub_y);
                         ui.painter_at(mm_text_clip).galley(
-                            Pos2::new(r.left() + mm_pad_x, r.top() + mm_pad_y - mm_sub_y),
+                            Pos2::new(r.left() + mm_pad_x, mm_draw_y),
                             std::sync::Arc::clone(&mm_galley),
                             pal.text_primary,
                         );

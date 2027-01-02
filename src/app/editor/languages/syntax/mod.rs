@@ -1,7 +1,10 @@
 mod highlight;
 mod intel;
 
-pub use highlight::{highlight_code, highlight_code_for, highlight_code_minimap_for};
+pub use highlight::{
+    highlight_code, highlight_code_for, highlight_code_minimap_for,
+    highlight_code_minimap_with_lang,
+};
 pub use intel::*;
 
 pub use crate::app::editor::languages::specs::Language;
