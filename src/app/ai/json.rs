@@ -23,16 +23,25 @@ pub(in crate::app::ai) fn extract_response_text(val: &JsonVal) -> Option<String>
                 .and_then(|v| v.as_obj())
                 .and_then(|m| m.get("content"))
                 .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
             {
                 return Some(msg.to_string());
             }
-            if let Some(t) = first.get("text").and_then(|v| v.as_str()) {
+            if let Some(t) = first
+                .get("text")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
                 return Some(t.to_string());
             }
         }
     }
-    // OpenAI Responses API: output_text or output[0].content[0].text
-    if let Some(t) = obj.get("output_text").and_then(|v| v.as_str()) {
+    // OpenAI Responses API: output_text or output[i].content[j].text
+    if let Some(t) = obj
+        .get("output_text")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    {
         return Some(t.to_string());
     }
     if let Some(output) = obj.get("output").and_then(|v| v.as_arr()) {
@@ -42,26 +51,33 @@ pub(in crate::app::ai) fn extract_response_text(val: &JsonVal) -> Option<String>
                 .and_then(|o| o.get("content"))
                 .and_then(|v| v.as_arr())
             {
-                if let Some(t) = content
-                    .first()
-                    .and_then(|v| v.as_obj())
-                    .and_then(|c| c.get("text"))
-                    .and_then(|v| v.as_str())
-                {
-                    return Some(t.to_string());
+                for part in content {
+                    if let Some(t) = part
+                        .as_obj()
+                        .and_then(|c| c.get("text"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        return Some(t.to_string());
+                    }
                 }
             }
         }
     }
-    // Anthropic: content[0].text
+    // Anthropic: content[i].text (skip leading thinking blocks)
     if let Some(content) = obj.get("content").and_then(|v| v.as_arr()) {
-        if let Some(t) = content
-            .first()
-            .and_then(|v| v.as_obj())
-            .and_then(|c| c.get("text"))
-            .and_then(|v| v.as_str())
-        {
-            return Some(t.to_string());
+        for part in content {
+            let Some(pobj) = part.as_obj() else { continue };
+            if pobj.get("type").and_then(|v| v.as_str()) == Some("thinking") {
+                continue;
+            }
+            if let Some(t) = pobj
+                .get("text")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                return Some(t.to_string());
+            }
         }
     }
     // Ollama /api/chat: message.content

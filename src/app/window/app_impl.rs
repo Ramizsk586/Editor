@@ -9,6 +9,8 @@ impl eframe::App for EditorApp {
         if !self.corners_applied {
             self.corners_applied = apply_win11_rounded_corners();
         }
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        ctx.data_mut(|d| d.insert_temp(Id::new("wheel_zoom_consumed"), false));
         record_window_state(ctx);
         let is_light = match self.settings.theme_mode {
             crate::app::settings::ThemeMode::Light => true,
@@ -233,6 +235,19 @@ impl eframe::App for EditorApp {
             }
         }
         // Inline AI is now docked directly inside `draw_editor_area` between code lines.
+        // Fallback Ctrl+MouseWheel zoom for Agent, Settings, Search, Git, Python, and other panels
+        let consumed = ctx.data(|d| d.get_temp::<bool>(Id::new("wheel_zoom_consumed")).unwrap_or(false));
+        if !consumed {
+            let (ctrl, scroll_y) = ctx.input(|i| {
+                (i.modifiers.ctrl || i.modifiers.command, i.raw_scroll_delta.y)
+            });
+            if ctrl && scroll_y.abs() > 0.5 {
+                let step = if scroll_y > 0.0 { 0.05 } else { -0.05 };
+                self.ui_zoom = (self.ui_zoom + step).clamp(0.75, 1.5);
+                ctx.set_zoom_factor(self.ui_zoom);
+                self.show_toast(format!("UI Zoom: {}%", (self.ui_zoom * 100.0).round() as i32));
+            }
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

@@ -285,75 +285,331 @@ impl EditorApp {
                             && !self.git.commit_msg.trim().is_empty()
                         {
                             let msg = self.git.commit_msg.trim().to_string();
+                            let has_staged = self.git.entries.iter().any(|e| e.staged);
                             self.git.commit_msg.clear();
-                            self.run_git_action(
-                                ctx,
+                            let cmds = if has_staged {
+                                vec![vec!["commit".to_string(), "-m".to_string(), msg]]
+                            } else {
                                 vec![
                                     vec!["add".to_string(), "-A".to_string()],
                                     vec!["commit".to_string(), "-m".to_string(), msg],
-                                ],
-                                "Committed changes".to_string(),
+                                ]
+                            };
+                            self.run_git_action(
+                                ctx,
+                                cmds,
+                                if has_staged {
+                                    "Committed staged changes".to_string()
+                                } else {
+                                    "Committed changes".to_string()
+                                },
                             );
                         }
                         ui.add_space(6.0);
 
-                        // Nested 'v Changes (N)' row
-                        let (nc_r, nc_resp) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), 22.0),
-                            Sense::click(),
-                        );
-                        if nc_resp.hovered() {
-                            ui.painter()
-                                .rect_filled(nc_r, Rounding::same(3.0), theme::BG_HOVER);
-                        }
-                        icons::draw_chevron(
-                            ui,
-                            Pos2::new(nc_r.left() + 8.0, nc_r.center().y),
-                            self.git.nested_changes_open,
-                            theme::TEXT_MUTED,
-                        );
-                        ui.painter().text(
-                            Pos2::new(nc_r.left() + 20.0, nc_r.center().y),
-                            Align2::LEFT_CENTER,
-                            "Changes",
-                            FontId::proportional(12.0),
-                            theme::TEXT_PRIMARY,
-                        );
-                        let badge_r = Rect::from_center_size(
-                            Pos2::new(nc_r.right() - 12.0, nc_r.center().y),
-                            Vec2::new(20.0, 16.0),
-                        );
-                        ui.painter().rect_filled(
-                            badge_r,
-                            Rounding::same(8.0),
-                            Color32::from_rgb(66, 66, 56),
-                        );
-                        ui.painter().text(
-                            badge_r.center(),
-                            Align2::CENTER_CENTER,
-                            self.git.entries.len().to_string(),
-                            FontId::proportional(10.0),
-                            theme::TEXT_BRIGHT,
-                        );
-                        if nc_resp.clicked() {
-                            self.git.nested_changes_open = !self.git.nested_changes_open;
-                        }
+                        let staged_files: Vec<(String, String)> = self
+                            .git
+                            .entries
+                            .iter()
+                            .filter(|e| e.staged)
+                            .map(|e| (e.code.clone(), e.file.clone()))
+                            .collect();
+                        let unstaged_files: Vec<(String, String)> = self
+                            .git
+                            .entries
+                            .iter()
+                            .filter(|e| !e.staged)
+                            .map(|e| (e.code.clone(), e.file.clone()))
+                            .collect();
 
-                        if self.git.nested_changes_open {
-                            let files: Vec<(String, String)> = self
-                                .git
-                                .entries
-                                .iter()
-                                .map(|e| (e.code.clone(), e.file.clone()))
-                                .collect();
-                            let mut stage_file: Option<String> = None;
-                            let mut discard_file: Option<String> = None;
-                            let mut diff_file: Option<(String, String)> = None;
-                            let mut open_editor_file: Option<PathBuf> = None;
-                            egui::ScrollArea::vertical()
-                                .id_salt("git_entries")
-                                .show(ui, |ui| {
-                                    for (code, file) in files {
+                        let mut stage_file: Option<String> = None;
+                        let mut unstage_file: Option<String> = None;
+                        let mut stage_all = false;
+                        let mut unstage_all = false;
+                        let mut discard_file: Option<String> = None;
+                        let mut diff_file: Option<(String, String, bool)> = None;
+                        let mut open_editor_file: Option<PathBuf> = None;
+
+                        egui::ScrollArea::vertical()
+                            .id_salt("git_entries")
+                            .show(ui, |ui| {
+                                // VS Code-style 'v Staged Changes (N)' section
+                                if !staged_files.is_empty() {
+                                    let (sc_r, sc_resp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), 22.0),
+                                        Sense::click(),
+                                    );
+                                    let sc_hovered =
+                                        sc_resp.hovered() || ui.rect_contains_pointer(sc_r);
+                                    if sc_hovered {
+                                        ui.painter().rect_filled(
+                                            sc_r,
+                                            Rounding::same(3.0),
+                                            theme::BG_HOVER,
+                                        );
+                                    }
+                                    icons::draw_chevron(
+                                        ui,
+                                        Pos2::new(sc_r.left() + 8.0, sc_r.center().y),
+                                        self.git.staged_open,
+                                        theme::TEXT_MUTED,
+                                    );
+                                    ui.painter().text(
+                                        Pos2::new(sc_r.left() + 20.0, sc_r.center().y),
+                                        Align2::LEFT_CENTER,
+                                        "Staged Changes",
+                                        FontId::proportional(12.0),
+                                        theme::TEXT_PRIMARY,
+                                    );
+                                    let sbadge_r = Rect::from_center_size(
+                                        Pos2::new(sc_r.right() - 12.0, sc_r.center().y),
+                                        Vec2::new(20.0, 16.0),
+                                    );
+                                    ui.painter().rect_filled(
+                                        sbadge_r,
+                                        Rounding::same(8.0),
+                                        Color32::from_rgb(66, 66, 56),
+                                    );
+                                    ui.painter().text(
+                                        sbadge_r.center(),
+                                        Align2::CENTER_CENTER,
+                                        staged_files.len().to_string(),
+                                        FontId::proportional(10.0),
+                                        theme::TEXT_BRIGHT,
+                                    );
+                                    let mut hdr_act = false;
+                                    if sc_hovered {
+                                        let ua_r = Rect::from_center_size(
+                                            Pos2::new(sc_r.right() - 32.0, sc_r.center().y),
+                                            Vec2::splat(16.0),
+                                        );
+                                        let ua_resp = ui.interact(
+                                            ua_r,
+                                            Id::new("git_unstage_all"),
+                                            Sense::click(),
+                                        );
+                                        icons::draw_minimize(
+                                            ui,
+                                            ua_r.center(),
+                                            if ua_resp.hovered() {
+                                                theme::TEXT_BRIGHT
+                                            } else {
+                                                theme::TEXT_MUTED
+                                            },
+                                        );
+                                        if ua_resp.on_hover_text("Unstage All Changes").clicked() {
+                                            unstage_all = true;
+                                            hdr_act = true;
+                                        }
+                                    }
+                                    if sc_resp.clicked() && !hdr_act {
+                                        self.git.staged_open = !self.git.staged_open;
+                                    }
+
+                                    if self.git.staged_open {
+                                        for (code, file) in staged_files {
+                                            let badge_col = match code.as_str() {
+                                                "M" => theme::ACCENT_YELLOW,
+                                                "A" | "R" | "C" => theme::ACCENT_GREEN,
+                                                "D" => theme::ACCENT_RED,
+                                                _ => theme::TEXT_MUTED,
+                                            };
+                                            let p = root.join(&file);
+                                            let fname = p
+                                                .file_name()
+                                                .map(|n| n.to_string_lossy().to_string())
+                                                .unwrap_or_else(|| file.clone());
+                                            let parent = p
+                                                .parent()
+                                                .and_then(|pr| pr.strip_prefix(&root).ok())
+                                                .map(|pr| pr.to_string_lossy().to_string())
+                                                .unwrap_or_default();
+
+                                            let (r, resp) = ui.allocate_exact_size(
+                                                Vec2::new(ui.available_width(), 22.0),
+                                                Sense::click(),
+                                            );
+                                            let row_hovered =
+                                                resp.hovered() || ui.rect_contains_pointer(r);
+                                            if row_hovered {
+                                                ui.painter().rect_filled(
+                                                    r,
+                                                    Rounding::same(3.0),
+                                                    theme::BG_HOVER,
+                                                );
+                                                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            }
+                                            let text_right = if row_hovered {
+                                                r.right() - 42.0
+                                            } else {
+                                                r.right() - 24.0
+                                            };
+                                            let text_clip = Rect::from_min_max(
+                                                r.left_top(),
+                                                Pos2::new(
+                                                    text_right.max(r.left() + 40.0),
+                                                    r.bottom(),
+                                                ),
+                                            )
+                                            .intersect(ui.clip_rect());
+
+                                            icons::draw_file_type_icon(
+                                                ui,
+                                                Pos2::new(r.left() + 18.0, r.center().y),
+                                                &p,
+                                            );
+                                            let name_galley = ui.painter().layout_no_wrap(
+                                                fname.clone(),
+                                                FontId::proportional(12.2),
+                                                theme::TEXT_PRIMARY,
+                                            );
+                                            let name_w = name_galley.size().x;
+                                            ui.painter().with_clip_rect(text_clip).galley(
+                                                Pos2::new(
+                                                    r.left() + 31.0,
+                                                    r.center().y - name_galley.size().y * 0.5,
+                                                ),
+                                                name_galley,
+                                                theme::TEXT_PRIMARY,
+                                            );
+                                            if !parent.is_empty() {
+                                                let off = 37.0 + name_w;
+                                                ui.painter().with_clip_rect(text_clip).text(
+                                                    Pos2::new(r.left() + off, r.center().y),
+                                                    Align2::LEFT_CENTER,
+                                                    &parent,
+                                                    FontId::proportional(10.8),
+                                                    theme::TEXT_DIM,
+                                                );
+                                            }
+                                            ui.painter().text(
+                                                Pos2::new(r.right() - 10.0, r.center().y),
+                                                Align2::CENTER_CENTER,
+                                                &code,
+                                                FontId::proportional(11.0),
+                                                badge_col,
+                                            );
+                                            let mut action_clicked = false;
+                                            if row_hovered {
+                                                let us_r = Rect::from_center_size(
+                                                    Pos2::new(r.right() - 28.0, r.center().y),
+                                                    Vec2::splat(16.0),
+                                                );
+                                                let us_resp = ui.interact(
+                                                    us_r,
+                                                    Id::new(("git_unstage", &file)),
+                                                    Sense::click(),
+                                                );
+                                                icons::draw_minimize(
+                                                    ui,
+                                                    us_r.center(),
+                                                    if us_resp.hovered() {
+                                                        theme::TEXT_BRIGHT
+                                                    } else {
+                                                        theme::TEXT_MUTED
+                                                    },
+                                                );
+                                                if us_resp.on_hover_text("Unstage Changes").clicked() {
+                                                    unstage_file = Some(file.clone());
+                                                    action_clicked = true;
+                                                }
+                                            }
+                                            let row_clicked = resp.clicked();
+                                            resp.context_menu(|ui| {
+                                                ui.set_min_width(145.0);
+                                                if ui.button("Open Staged Diff").clicked() {
+                                                    diff_file = Some((file.clone(), code.clone(), true));
+                                                    ui.close_menu();
+                                                }
+                                                if p.is_file() && ui.button("Open File").clicked() {
+                                                    open_editor_file = Some(p.clone());
+                                                    ui.close_menu();
+                                                }
+                                                ui.separator();
+                                                if ui.button("Unstage Changes").clicked() {
+                                                    unstage_file = Some(file.clone());
+                                                    ui.close_menu();
+                                                }
+                                            });
+                                            if row_clicked && !action_clicked {
+                                                diff_file = Some((file.clone(), code.clone(), true));
+                                            }
+                                        }
+                                    }
+                                    ui.add_space(4.0);
+                                }
+
+                                // Nested 'v Changes (N)' row
+                                let (nc_r, nc_resp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 22.0),
+                                    Sense::click(),
+                                );
+                                let nc_hovered =
+                                    nc_resp.hovered() || ui.rect_contains_pointer(nc_r);
+                                if nc_hovered {
+                                    ui.painter()
+                                        .rect_filled(nc_r, Rounding::same(3.0), theme::BG_HOVER);
+                                }
+                                icons::draw_chevron(
+                                    ui,
+                                    Pos2::new(nc_r.left() + 8.0, nc_r.center().y),
+                                    self.git.nested_changes_open,
+                                    theme::TEXT_MUTED,
+                                );
+                                ui.painter().text(
+                                    Pos2::new(nc_r.left() + 20.0, nc_r.center().y),
+                                    Align2::LEFT_CENTER,
+                                    "Changes",
+                                    FontId::proportional(12.0),
+                                    theme::TEXT_PRIMARY,
+                                );
+                                let badge_r = Rect::from_center_size(
+                                    Pos2::new(nc_r.right() - 12.0, nc_r.center().y),
+                                    Vec2::new(20.0, 16.0),
+                                );
+                                ui.painter().rect_filled(
+                                    badge_r,
+                                    Rounding::same(8.0),
+                                    Color32::from_rgb(66, 66, 56),
+                                );
+                                ui.painter().text(
+                                    badge_r.center(),
+                                    Align2::CENTER_CENTER,
+                                    unstaged_files.len().to_string(),
+                                    FontId::proportional(10.0),
+                                    theme::TEXT_BRIGHT,
+                                );
+                                let mut nc_act = false;
+                                if nc_hovered && !unstaged_files.is_empty() {
+                                    let sa_r = Rect::from_center_size(
+                                        Pos2::new(nc_r.right() - 32.0, nc_r.center().y),
+                                        Vec2::splat(16.0),
+                                    );
+                                    let sa_resp = ui.interact(
+                                        sa_r,
+                                        Id::new("git_stage_all"),
+                                        Sense::click(),
+                                    );
+                                    icons::draw_plus_icon(
+                                        ui,
+                                        sa_r.center(),
+                                        if sa_resp.hovered() {
+                                            theme::TEXT_BRIGHT
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        },
+                                    );
+                                    if sa_resp.on_hover_text("Stage All Changes").clicked() {
+                                        stage_all = true;
+                                        nc_act = true;
+                                    }
+                                }
+                                if nc_resp.clicked() && !nc_act {
+                                    self.git.nested_changes_open = !self.git.nested_changes_open;
+                                }
+
+                                if self.git.nested_changes_open {
+                                    for (code, file) in unstaged_files {
                                         let badge_col = match code.as_str() {
                                             "M" => theme::ACCENT_YELLOW,
                                             "A" | "U" | "??" => theme::ACCENT_GREEN,
@@ -483,7 +739,7 @@ impl EditorApp {
                                         resp.context_menu(|ui| {
                                             ui.set_min_width(145.0);
                                             if ui.button("Open Changes").clicked() {
-                                                diff_file = Some((file.clone(), code.clone()));
+                                                diff_file = Some((file.clone(), code.clone(), false));
                                                 ui.close_menu();
                                             }
                                             if p.is_file() && ui.button("Open File").clicked() {
@@ -501,30 +757,52 @@ impl EditorApp {
                                             }
                                         });
                                         if row_clicked && !action_clicked {
-                                            diff_file = Some((file.clone(), code.clone()));
+                                            diff_file = Some((file.clone(), code.clone(), false));
                                         }
                                     }
-                                });
-                            if let Some((f, st)) = diff_file {
-                                self.open_working_diff(ctx, f, st);
-                            }
-                            if let Some(p) = open_editor_file {
-                                self.load_file(&p);
-                            }
-                            if let Some(f) = stage_file {
-                                self.run_git_action(
-                                    ctx,
-                                    vec![vec!["add".to_string(), f]],
-                                    "Staged file".to_string(),
-                                );
-                            }
-                            if let Some(f) = discard_file {
-                                self.run_git_action(
-                                    ctx,
-                                    vec![vec!["restore".to_string(), f]],
-                                    "Discarded changes".to_string(),
-                                );
-                            }
+                                }
+                            });
+
+                        if let Some((f, st, is_staged)) = diff_file {
+                            self.open_working_diff(ctx, f, st, is_staged);
+                        }
+                        if let Some(p) = open_editor_file {
+                            self.load_file(&p);
+                        }
+                        if stage_all {
+                            self.run_git_action(
+                                ctx,
+                                vec![vec!["add".to_string(), "-A".to_string()]],
+                                "Staged all changes".to_string(),
+                            );
+                        }
+                        if unstage_all {
+                            self.run_git_action(
+                                ctx,
+                                vec![vec!["reset".to_string()]],
+                                "Unstaged all changes".to_string(),
+                            );
+                        }
+                        if let Some(f) = stage_file {
+                            self.run_git_action(
+                                ctx,
+                                vec![vec!["add".to_string(), "--".to_string(), f]],
+                                "Staged file".to_string(),
+                            );
+                        }
+                        if let Some(f) = unstage_file {
+                            self.run_git_action(
+                                ctx,
+                                vec![vec!["reset".to_string(), "--".to_string(), f]],
+                                "Unstaged file".to_string(),
+                            );
+                        }
+                        if let Some(f) = discard_file {
+                            self.run_git_action(
+                                ctx,
+                                vec![vec!["restore".to_string(), "--".to_string(), f]],
+                                "Discarded changes".to_string(),
+                            );
                         }
                     });
             }

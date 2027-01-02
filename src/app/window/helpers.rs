@@ -227,6 +227,10 @@ pub(in crate::app::window) fn blend_srgb(bg: Color32, fg: Color32, t: f32) -> Co
 
 /// Fast prefix/suffix + hash-anchored line diff returning 1-indexed `(line, kind)` markers.
 pub(in crate::app::window) fn compute_line_diffs(base: &str, current: &str) -> Vec<(usize, LineDiffKind)> {
+    // Never stall the UI thread diffing huge multi-MB bundles.
+    if base.len() > 1_000_000 || current.len() > 1_000_000 {
+        return Vec::new();
+    }
     let a: Vec<&str> = base.split('\n').map(|l| l.trim_end_matches('\r')).collect();
     let b: Vec<&str> = current
         .split('\n')

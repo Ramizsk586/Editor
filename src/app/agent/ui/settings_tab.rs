@@ -7,7 +7,6 @@ use eframe::egui::{
 };
 
 use crate::app::agent::types::*;
-use crate::app::agent::ui::*;
 impl AgentPanelState {
     /// Renders standalone compact Agent Settings as a tab inside the editor area.
     /// Returns `true` if the user clicked to open AI Providers settings.
@@ -86,18 +85,23 @@ impl AgentPanelState {
             }
         };
         let draw_row = |ui: &mut egui::Ui, title: &str, desc: &str, right: &mut dyn FnMut(&mut egui::Ui)| {
-            ui.horizontal(|ui| {
-                ui.add_space(0.0);
-                ui.vertical(|ui| {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(title).size(12.0).color(text_bright));
-                    ui.label(RichText::new(desc).size(10.4).color(text_dim));
-                    ui.add_space(6.0);
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    right(ui);
-                });
-            });
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), 44.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(0.0, 1.5);
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(title).size(11.8).color(text_bright));
+                        ui.label(RichText::new(desc).size(10.2).color(text_dim));
+                        ui.add_space(6.0);
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
+                        right(ui);
+                    });
+                },
+            );
         };
         let draw_div = |ui: &mut egui::Ui| {
             let (dr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
@@ -139,26 +143,36 @@ impl AgentPanelState {
                                         .fill(pal.bg_input)
                                         .stroke(Stroke::new(0.8_f32, card_border))
                                         .rounding(Rounding::same(6.0))
-                                        .inner_margin(Margin::symmetric(2.0, 2.0))
+                                        .inner_margin(Margin::symmetric(3.0, 3.0))
                                         .show(ui, |ui| {
-                                            ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
-                                            for m in [AgentMode::Agent, AgentMode::Plan, AgentMode::Chat] {
-                                                let act = cur_mode == m;
-                                                let resp = ui.add(
-                                                    egui::Button::new(
-                                                        RichText::new(m.label())
-                                                            .size(10.8)
-                                                            .color(if act { accent_fg } else { text_muted }),
-                                                    )
-                                                    .fill(if act { accent } else { Color32::TRANSPARENT })
-                                                    .stroke(Stroke::NONE)
-                                                    .rounding(Rounding::same(4.5))
-                                                    .min_size(Vec2::new(50.0, 22.0)),
-                                                );
-                                                if resp.clicked() {
-                                                    cur_mode = m;
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
+                                                for m in [AgentMode::Chat, AgentMode::Plan, AgentMode::Agent] {
+                                                    let act = cur_mode == m;
+                                                    let (br, bresp) = ui.allocate_exact_size(
+                                                        Vec2::new(48.0, 20.0),
+                                                        Sense::click(),
+                                                    );
+                                                    if act {
+                                                        ui.painter().rect_filled(br, Rounding::same(4.5), accent);
+                                                    } else if bresp.hovered() {
+                                                        ui.painter().rect_filled(br, Rounding::same(4.5), hover_bg);
+                                                    }
+                                                    ui.painter().text(
+                                                        br.center(),
+                                                        egui::Align2::CENTER_CENTER,
+                                                        m.label(),
+                                                        FontId::proportional(10.8),
+                                                        if act { accent_fg } else if bresp.hovered() { text_bright } else { text_muted },
+                                                    );
+                                                    if bresp.hovered() {
+                                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                                    }
+                                                    if bresp.clicked() {
+                                                        cur_mode = m;
+                                                    }
                                                 }
-                                            }
+                                            });
                                         });
                                 });
                                 self.mode = cur_mode;
@@ -170,19 +184,38 @@ impl AgentPanelState {
                                             open_ai_providers = true;
                                         }
                                     } else {
-                                        if small_pill_btn(ui, "Manage", subtle_btn_bg, text_primary)
-                                            .on_hover_text("Open AI Providers settings")
-                                            .clicked()
-                                        {
+                                        let (mr, mresp) = ui.allocate_exact_size(Vec2::new(60.0, 24.0), Sense::click());
+                                        ui.painter().rect_filled(
+                                            mr,
+                                            Rounding::same(5.5),
+                                            if mresp.hovered() { hover_bg } else { subtle_btn_bg },
+                                        );
+                                        ui.painter().rect_stroke(
+                                            mr,
+                                            Rounding::same(5.5),
+                                            Stroke::new(0.8_f32, if mresp.hovered() { pal.border_strong } else { card_border }),
+                                        );
+                                        ui.painter().text(
+                                            mr.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            "Manage",
+                                            FontId::proportional(10.8),
+                                            if mresp.hovered() { text_bright } else { text_primary },
+                                        );
+                                        if mresp.hovered() {
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        if mresp.on_hover_text("Open AI Providers settings").clicked() {
                                             open_ai_providers = true;
                                         }
                                         let cur_name = ai_config
                                             .active_model()
                                             .map(|m| m.model.rsplit('/').next().unwrap_or(&m.model).to_string())
                                             .unwrap_or_else(|| "Select model".to_string());
+                                        ui.spacing_mut().interact_size.y = 24.0;
                                         egui::ComboBox::from_id_salt("agent_tab_model_cb")
-                                            .selected_text(cur_name)
-                                            .width(190.0)
+                                            .selected_text(RichText::new(cur_name).size(11.0))
+                                            .width(196.0)
                                             .show_ui(ui, |ui| {
                                                 for (idx, m) in ai_config.models.iter().enumerate() {
                                                     let active = ai_config.active_idx == Some(idx);

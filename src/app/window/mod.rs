@@ -101,6 +101,48 @@ pub(in crate::app::window) struct OpenTab {
     pub(in crate::app::window) last_backup: Option<Instant>,
     pub(in crate::app::window) md_mode: crate::app::preview::markdown::MdViewMode,
     pub(in crate::app::window) notebook: Option<crate::app::editor::python::notebook::NotebookState>,
+    pub(in crate::app::window) media: Option<crate::app::preview::media::MediaPreviewState>,
+    pub(in crate::app::window) large: Option<crate::app::editor::large_file::LargeFileState>,
+    // High-speed per-tab caches (turns O(N) per-frame work into O(1))
+    pub(in crate::app::window) line_starts: (u64, Vec<usize>),
+    pub(in crate::app::window) cached_galley: Option<(u64, u32, u32, bool, std::sync::Arc<egui::Galley>)>,
+    pub(in crate::app::window) cached_mm_galley: Option<(u64, usize, usize, bool, std::sync::Arc<egui::Galley>)>,
+    pub(in crate::app::window) cached_folds: (u64, HashMap<usize, usize>),
+    pub(in crate::app::window) cached_symbols: (u64, Vec<crate::app::editor::languages::syntax::SymbolInfo>),
+    pub(in crate::app::window) cached_find: (u64, String, bool, bool, bool, Vec<(usize, usize, usize)>),
+}
+
+/// Fast O(1) content signature (length + FNV-1a over first, middle, and last 64 bytes).
+pub(in crate::app::window) fn content_sig(text: &str) -> u64 {
+    let b = text.as_bytes();
+    let len = b.len();
+    let mut h: u64 = 14695981039346656037 ^ (len as u64);
+    let mix = |h: &mut u64, slice: &[u8]| {
+        for &byte in slice {
+            *h ^= byte as u64;
+            *h = h.wrapping_mul(1099511628211);
+        }
+    };
+    if len <= 192 {
+        mix(&mut h, b);
+    } else {
+        mix(&mut h, &b[..64]);
+        let mid = len / 2;
+        mix(&mut h, &b[mid - 32..mid + 32]);
+        mix(&mut h, &b[len - 64..]);
+    }
+    h
+}
+
+fn build_line_starts(text: &str) -> Vec<usize> {
+    let mut starts = Vec::with_capacity((text.len() / 36).clamp(16, 262_144));
+    starts.push(0);
+    for (i, &b) in text.as_bytes().iter().enumerate() {
+        if b == b'\n' {
+            starts.push(i + 1);
+        }
+    }
+    starts
 }
 
 impl OpenTab {
@@ -133,7 +175,104 @@ impl OpenTab {
             last_backup: None,
             md_mode: crate::app::preview::markdown::MdViewMode::Edit,
             notebook,
+            media: None,
+            large: None,
+            line_starts: (content_sig(&""), vec![0]),
+            cached_galley: None,
+            cached_mm_galley: None,
+            cached_folds: (u64::MAX, HashMap::new()),
+            cached_symbols: (u64::MAX, Vec::new()),
+            cached_find: (u64::MAX, String::new(), false, false, false, Vec::new()),
         }
+    }
+
+    pub(in crate::app::window) fn new_media(path: PathBuf) -> Self {
+        let disk_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let media = crate::app::preview::media::MediaPreviewState::new(path.clone());
+        Self {
+            path,
+            content: String::new(),
+            dirty: false,
+            last_edit: None,
+            diag_pending: false,
+            cursor_line: 1,
+            cursor_col: 1,
+            cached_line_count: 1,
+            disk_mtime,
+            disk_conflict: false,
+            folded_lines: std::collections::BTreeSet::new(),
+            git_base: None,
+            git_line_diffs: Vec::new(),
+            last_backup: None,
+            md_mode: crate::app::preview::markdown::MdViewMode::Edit,
+            notebook: None,
+            media: Some(media),
+            large: None,
+            line_starts: (0, vec![0]),
+            cached_galley: None,
+            cached_mm_galley: None,
+            cached_folds: (u64::MAX, HashMap::new()),
+            cached_symbols: (u64::MAX, Vec::new()),
+            cached_find: (u64::MAX, String::new(), false, false, false, Vec::new()),
+        }
+    }
+
+    pub(in crate::app::window) fn new_large(path: PathBuf) -> Self {
+        let disk_mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let large = crate::app::editor::large_file::LargeFileState::open(path.clone());
+        Self {
+            path,
+            content: String::new(),
+            dirty: false,
+            last_edit: None,
+            diag_pending: false,
+            cursor_line: 1,
+            cursor_col: 1,
+            cached_line_count: 1,
+            disk_mtime,
+            disk_conflict: false,
+            folded_lines: std::collections::BTreeSet::new(),
+            git_base: None,
+            git_line_diffs: Vec::new(),
+            last_backup: None,
+            md_mode: crate::app::preview::markdown::MdViewMode::Edit,
+            notebook: None,
+            media: None,
+            large: Some(large),
+            line_starts: (0, vec![0]),
+            cached_galley: None,
+            cached_mm_galley: None,
+            cached_folds: (u64::MAX, HashMap::new()),
+            cached_symbols: (u64::MAX, Vec::new()),
+            cached_find: (u64::MAX, String::new(), false, false, false, Vec::new()),
+        }
+    }
+
+    pub(in crate::app::window) fn ensure_line_index(&mut self) -> u64 {
+        let sig = content_sig(&self.content);
+        if self.line_starts.0 != sig {
+            let starts = build_line_starts(&self.content);
+            self.cached_line_count = starts.len().max(1);
+            self.line_starts = (sig, starts);
+        }
+        sig
+    }
+
+    pub(in crate::app::window) fn line_slice(&self, line_0: usize) -> &str {
+        let starts = &self.line_starts.1;
+        if starts.is_empty() || line_0 >= starts.len() {
+            return "";
+        }
+        let s = starts[line_0].min(self.content.len());
+        let e = if line_0 + 1 < starts.len() {
+            starts[line_0 + 1].saturating_sub(1).min(self.content.len())
+        } else {
+            self.content.len()
+        };
+        if s >= e || !self.content.is_char_boundary(s) || !self.content.is_char_boundary(e) {
+            return "";
+        }
+        &self.content[s..e]
     }
 
     fn recompute_git_diffs(&mut self) {
@@ -154,6 +293,7 @@ pub(in crate::app::window) struct SearchMatch {
 pub(in crate::app::window) struct GitStatusEntry {
     pub(in crate::app::window) code: String,
     pub(in crate::app::window) file: String,
+    pub(in crate::app::window) staged: bool,
 }
 
 pub(in crate::app::window) struct GitCommit {
@@ -182,6 +322,7 @@ pub(in crate::app::window) struct GitState {
     pub(in crate::app::window) expanded_commits: HashSet<String>,
     pub(in crate::app::window) commit_msg: String,
     pub(in crate::app::window) changes_open: bool,
+    pub(in crate::app::window) staged_open: bool,
     pub(in crate::app::window) nested_changes_open: bool,
     pub(in crate::app::window) graph_open: bool,
     pub(in crate::app::window) graph_height: f32,
@@ -202,6 +343,7 @@ impl Default for GitState {
             expanded_commits: HashSet::new(),
             commit_msg: String::new(),
             changes_open: true,
+            staged_open: true,
             nested_changes_open: true,
             graph_open: true,
             graph_height: 180.0,
@@ -313,6 +455,8 @@ pub struct EditorApp {
     pub(in crate::app::window) palette_query: String,
     pub(in crate::app::window) settings_open: bool,
     pub(in crate::app::window) agent_settings_open: bool,
+    pub(in crate::app::window) explorer_zoom: f32,
+    pub(in crate::app::window) ui_zoom: f32,
     pub(in crate::app::window) agent_settings_active: bool,
     pub(in crate::app::window) settings: EditorSettings,
     pub(in crate::app::window) diff_view: Option<DiffView>,
@@ -412,6 +556,8 @@ impl Default for EditorApp {
             palette_query: String::new(),
             settings_open: false,
             agent_settings_open: false,
+            explorer_zoom: 1.0,
+            ui_zoom: 1.0,
             agent_settings_active: false,
             settings: EditorSettings::load(),
             diff_view: None,

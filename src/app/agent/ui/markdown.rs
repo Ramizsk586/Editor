@@ -629,64 +629,156 @@ pub(in crate::app::agent) fn draw_inline_markdown(
             } else {
                 pal.bg_input
             };
+            let cell_size = (size - 0.5).max(10.5);
+            let outer_w = ui.available_width().max(180.0);
+            let col_gap = 10.0_f32;
+            let cell_pad_x = 6.0_f32;
+            let total_overhead =
+                col_gap * col_count.saturating_sub(1) as f32 + cell_pad_x * 2.0 * col_count as f32 + 4.0;
+            let avail_cols_w = (outer_w - total_overhead).max(80.0 * col_count.max(1) as f32);
+
+            // Estimate natural width per column from longest content string (rough px/char)
+            let char_px = (cell_size * 0.56).max(5.2);
+            let mut nat_w: Vec<f32> = (0..col_count)
+                .map(|c| {
+                    let h_len = header.get(c).map(|s| s.chars().count()).unwrap_or(0);
+                    let r_len = rows
+                        .iter()
+                        .map(|r| r.get(c).map(|s| s.chars().count()).unwrap_or(0))
+                        .max()
+                        .unwrap_or(0);
+                    let chars = h_len.max(r_len);
+                    (chars as f32 * char_px + 20.0).clamp(52.0, 520.0)
+                })
+                .collect();
+            let sum_nat: f32 = nat_w.iter().sum();
+            let col_widths: Vec<f32> = if col_count == 0 {
+                Vec::new()
+            } else if sum_nat <= avail_cols_w {
+                // Table fits easily: keep natural widths and give any extra slack to the widest column
+                let slack = avail_cols_w - sum_nat;
+                if let Some((widest_i, _)) = nat_w
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+                {
+                    nat_w[widest_i] += slack;
+                }
+                nat_w
+            } else {
+                // Constrain wide columns so every cell wraps cleanly inside the panel width
+                let min_w = (avail_cols_w / col_count as f32).min(110.0).max(52.0);
+                let mut fixed = vec![false; col_count];
+                let mut widths = vec![0.0_f32; col_count];
+                let mut rem_budget = avail_cols_w;
+                let max_cap = (avail_cols_w * 0.42).max(160.0);
+                // Keep genuinely short columns compact (e.g. file paths, status, small labels)
+                for _ in 0..col_count {
+                    let mut changed = false;
+                    let unfixed_cnt = fixed.iter().filter(|f| !**f).count().max(1);
+                    let even_share = (rem_budget / unfixed_cnt as f32).max(min_w);
+                    for c in 0..col_count {
+                        if !fixed[c] && nat_w[c] <= even_share.min(max_cap) {
+                            widths[c] = nat_w[c].max(min_w * 0.75);
+                            rem_budget -= widths[c];
+                            fixed[c] = true;
+                            changed = true;
+                        }
+                    }
+                    if !changed {
+                        break;
+                    }
+                }
+                let rem_sum: f32 = (0..col_count)
+                    .filter(|&c| !fixed[c])
+                    .map(|c| nat_w[c])
+                    .sum::<f32>()
+                    .max(1.0);
+                for c in 0..col_count {
+                    if !fixed[c] {
+                        widths[c] = ((nat_w[c] / rem_sum) * rem_budget).max(min_w * 0.75);
+                    }
+                }
+                widths
+            };
+
+            // Only allow horizontal scrolling for very wide multi-column tables that still exceed outer_w
+            let sum_final: f32 = col_widths.iter().sum::<f32>() + total_overhead;
+            let needs_hscroll = sum_final > outer_w + 4.0;
+            let mut render_grid = |ui: &mut egui::Ui| {
+                egui::Grid::new(("agent_md_tbl", msg_id, tbl_start))
+                    .striped(true)
+                    .spacing(Vec2::new(col_gap, 5.0))
+                    .min_col_width(40.0)
+                    .show(ui, |ui| {
+                        for (c, h) in header.iter().enumerate() {
+                            let cw = col_widths.get(c).copied().unwrap_or(120.0);
+                            Frame::none()
+                                .fill(hdr_bg)
+                                .inner_margin(Margin::symmetric(cell_pad_x, 4.0))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(cw);
+                                    ui.set_max_width(cw);
+                                    render_md_inline(
+                                        ui,
+                                        h,
+                                        cell_size,
+                                        pal.text_bright,
+                                        true,
+                                        pal,
+                                        accent,
+                                        root,
+                                        file_cache,
+                                        &mut actions,
+                                    );
+                                });
+                        }
+                        ui.end_row();
+                        for row in &rows {
+                            for c in 0..col_count {
+                                let cell = row.get(c).copied().unwrap_or("");
+                                let cw = col_widths.get(c).copied().unwrap_or(120.0);
+                                Frame::none()
+                                    .inner_margin(Margin::symmetric(cell_pad_x, 3.0))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(cw);
+                                        ui.set_max_width(cw);
+                                        ui.vertical(|ui| {
+                                            ui.set_max_width(cw);
+                                            render_md_inline(
+                                                ui,
+                                                cell,
+                                                cell_size,
+                                                pal.text_primary,
+                                                false,
+                                                pal,
+                                                accent,
+                                                root,
+                                                file_cache,
+                                                &mut actions,
+                                            );
+                                        });
+                                    });
+                            }
+                            ui.end_row();
+                        }
+                    });
+            };
+
             ui.add_space(4.0);
             Frame::none()
                 .stroke(Stroke::new(0.8_f32, tbl_border))
                 .rounding(Rounding::same(5.0))
                 .show(ui, |ui| {
-                    ScrollArea::horizontal()
-                        .id_salt(("agent_md_tbl_h", msg_id, tbl_start))
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            egui::Grid::new(("agent_md_tbl", msg_id, tbl_start))
-                                .striped(true)
-                                .spacing(Vec2::new(10.0, 5.0))
-                                .min_col_width(40.0)
-                                .show(ui, |ui| {
-                                    for h in &header {
-                                        Frame::none()
-                                            .fill(hdr_bg)
-                                            .inner_margin(Margin::symmetric(6.0, 3.0))
-                                            .show(ui, |ui| {
-                                                render_md_inline(
-                                                    ui,
-                                                    h,
-                                                    (size - 0.5).max(10.5),
-                                                    pal.text_bright,
-                                                    true,
-                                                    pal,
-                                                    accent,
-                                                    root,
-                                                    file_cache,
-                                                    &mut actions,
-                                                );
-                                            });
-                                    }
-                                    ui.end_row();
-                                    for row in &rows {
-                                        for c in 0..col_count {
-                                            let cell = row.get(c).copied().unwrap_or("");
-                                            Frame::none()
-                                                .inner_margin(Margin::symmetric(6.0, 2.0))
-                                                .show(ui, |ui| {
-                                                    render_md_inline(
-                                                        ui,
-                                                        cell,
-                                                        (size - 0.5).max(10.5),
-                                                        pal.text_primary,
-                                                        false,
-                                                        pal,
-                                                        accent,
-                                                        root,
-                                                        file_cache,
-                                                        &mut actions,
-                                                    );
-                                                });
-                                        }
-                                        ui.end_row();
-                                    }
-                                });
-                        });
+                    if needs_hscroll {
+                        ScrollArea::horizontal()
+                            .id_salt(("agent_md_tbl_h", msg_id, tbl_start))
+                            .auto_shrink([false, true])
+                            .show(ui, render_grid);
+                    } else {
+                        ui.set_max_width(outer_w);
+                        render_grid(ui);
+                    }
                 });
             ui.add_space(4.0);
             continue;

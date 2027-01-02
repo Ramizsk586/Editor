@@ -29,7 +29,6 @@ impl EditorApp {
                     }),
             )
             .show(ctx, |ui| {
-                let panel_outer = ui.max_rect();
                 let full_rect = ui.available_rect_before_wrap();
                 ui.painter()
                     .rect_filled(full_rect, Rounding::same(8.0), theme::palette().bg_terminal);
@@ -349,35 +348,76 @@ impl EditorApp {
                 }
 
                 // Dispatch active right-dock tab body
+                // Ctrl+MouseWheel zoom inside Terminal, Console, and Problems tabs
+                if self.right_active_tab != DockTab::Agent && ui.rect_contains_pointer(inner_rect) {
+                    let (ctrl, scroll_y) = ctx.input(|i| {
+                        (i.modifiers.ctrl || i.modifiers.command, i.raw_scroll_delta.y)
+                    });
+                    if ctrl && scroll_y.abs() > 0.5 {
+                        let step = if scroll_y > 0.0 { 1.0 } else { -1.0 };
+                        self.settings.term_font_size =
+                            (self.settings.term_font_size + step).clamp(9.0, 22.0);
+                        ctx.data_mut(|d| d.insert_temp(Id::new("wheel_zoom_consumed"), true));
+                    }
+                }
                 match self.right_active_tab {
                     DockTab::Terminal => {
                         let cwd = self.terminal.cwd.clone();
                         let shell = self.settings.term_shell.clone();
                         let t_fs = self.settings.term_font_size;
                         self.coder_pty.draw(ctx, ui, &cwd, &shell, t_fs);
-                        return;
                     }
                     DockTab::Problems => {
                         self.draw_problems_body(ui);
-                        return;
                     }
                     DockTab::Agent => {
                         self.draw_agent_body(ctx, ui);
-                        return;
                     }
-                    DockTab::Console => {}
+                    DockTab::Console => {
+                        // Output + prompt (Console)
+                        self.draw_console_body(ctx, ui);
+                    }
                 }
-
-                // Output + prompt (Console)
-                self.draw_console_body(ctx, ui);
                 });
 
-                // Invisible drag handle inside the gap (no separator line!)
+                // Invisible drag handle centered in the 6px gap between Editor and Right Panel
+                // (full_rect is AFTER SidePanel's left: 3.0 margin; Editor adds right: 3.0).
+                let gap_cx = full_rect.left() - 3.0;
                 let grip = Rect::from_min_max(
-                    Pos2::new(panel_outer.left() - 4.0, panel_outer.top() + 8.0),
-                    Pos2::new(panel_outer.left() + 4.0, panel_outer.bottom() - 8.0),
+                    Pos2::new(gap_cx - 4.0, full_rect.top() + 8.0),
+                    Pos2::new(gap_cx + 4.0, full_rect.bottom() - 8.0),
                 );
                 let grip_resp = ui.interact(grip, Id::new("terminal_resize_grip"), Sense::drag());
+                let editor_left = if self.sidebar_open {
+                    self.sidebar_width + 48.0
+                } else {
+                    48.0
+                };
+                let show_dots = grip_resp.hovered()
+                    || grip_resp.dragged()
+                    || ctx.input(|i| {
+                        i.pointer.hover_pos().is_some_and(|hp| {
+                            hp.x >= editor_left
+                                && hp.x <= full_rect.right()
+                                && hp.y >= full_rect.top()
+                                && hp.y <= full_rect.bottom()
+                        })
+                    });
+                if show_dots {
+                    let dot_col = if grip_resp.hovered() || grip_resp.dragged() {
+                        theme::TEXT_BRIGHT
+                    } else {
+                        theme::TEXT_DIM
+                    };
+                    let cy = full_rect.center().y;
+                    let gp = ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Foreground,
+                        Id::new("terminal_grip_dots"),
+                    ));
+                    for dy in [-4.5_f32, 0.0, 4.5] {
+                        gp.circle_filled(Pos2::new(gap_cx, cy + dy), 1.1, dot_col);
+                    }
+                }
                 if grip_resp.hovered() || grip_resp.dragged() {
                     ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }

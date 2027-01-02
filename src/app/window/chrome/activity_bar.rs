@@ -1,6 +1,6 @@
 use crate::app::ui::{icons, theme};
 use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Frame, Layout, Pos2, Rect, Rounding, Sense, Stroke, Vec2,
+    self, Align, Align2, Color32, FontId, Frame, Layout, Rect, Rounding, Sense, Vec2,
 };
 use crate::app::window::*;
 impl EditorApp {
@@ -31,13 +31,6 @@ impl EditorApp {
                                 Rect::from_center_size(rect.center(), Vec2::new(36.0, 36.0)),
                                 Rounding::same(6.0),
                                 Color32::from_rgb(44, 44, 39),
-                            );
-                            ui.painter().line_segment(
-                                [
-                                    Pos2::new(rect.left() + 1.0, rect.top() + 8.0),
-                                    Pos2::new(rect.left() + 1.0, rect.bottom() - 8.0),
-                                ],
-                                Stroke::new(2.0_f32, theme::TEXT_BRIGHT),
                             );
                         }
                         let icon_color = if is_active || resp.hovered() {

@@ -96,16 +96,33 @@ impl EditorApp {
                     if out.status.success() {
                         for line in String::from_utf8_lossy(&out.stdout).lines() {
                             if line.len() >= 4 && line.is_char_boundary(2) && line.is_char_boundary(3) {
-                                let raw_code = line[..2].trim();
-                                let code = if raw_code == "??" {
-                                    "U".to_string()
-                                } else {
-                                    raw_code.to_string()
-                                };
-                                entries.push(GitStatusEntry {
-                                    code,
-                                    file: line[3..].trim().trim_matches('"').to_string(),
-                                });
+                                let x = line.chars().next().unwrap_or(' ');
+                                let y = line.chars().nth(1).unwrap_or(' ');
+                                let raw_path = line[3..].trim().trim_matches('"');
+                                let file = raw_path
+                                    .rsplit_once(" -> ")
+                                    .map(|(_, new_p)| new_p.trim_matches('"'))
+                                    .unwrap_or(raw_path)
+                                    .to_string();
+                                if x != ' ' && x != '?' {
+                                    entries.push(GitStatusEntry {
+                                        code: x.to_string(),
+                                        file: file.clone(),
+                                        staged: true,
+                                    });
+                                }
+                                if y != ' ' {
+                                    let code = if x == '?' && y == '?' {
+                                        "U".to_string()
+                                    } else {
+                                        y.to_string()
+                                    };
+                                    entries.push(GitStatusEntry {
+                                        code,
+                                        file,
+                                        staged: false,
+                                    });
+                                }
                             }
                         }
                     }
@@ -231,7 +248,7 @@ impl EditorApp {
         });
     }
 
-    pub(in crate::app::window) fn open_working_diff(&mut self, ctx: &egui::Context, rel_file: String, status: String) {
+    pub(in crate::app::window) fn open_working_diff(&mut self, ctx: &egui::Context, rel_file: String, status: String, staged: bool) {
         let Some(root) = self.root_folder.clone() else {
             return;
         };
@@ -249,7 +266,7 @@ impl EditorApp {
             let git_rel = rel_file.replace('\\', "/");
             let old_content = if matches!(status.as_str(), "U" | "??" | "A") {
                 String::new()
-            } else {
+            } else if staged {
                 silent_command("git")
                     .args(["show", &format!("HEAD:{git_rel}")])
                     .current_dir(&root)
@@ -258,9 +275,36 @@ impl EditorApp {
                     .filter(|o| o.status.success())
                     .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
                     .unwrap_or_default()
+            } else {
+                silent_command("git")
+                    .args(["show", &format!(":{git_rel}")])
+                    .current_dir(&root)
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                    .or_else(|| {
+                        silent_command("git")
+                            .args(["show", &format!("HEAD:{git_rel}")])
+                            .current_dir(&root)
+                            .output()
+                            .ok()
+                            .filter(|o| o.status.success())
+                            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                    })
+                    .unwrap_or_default()
             };
             let new_content = if status == "D" {
                 String::new()
+            } else if staged {
+                silent_command("git")
+                    .args(["show", &format!(":{git_rel}")])
+                    .current_dir(&root)
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                    .unwrap_or_default()
             } else {
                 open_buf
                     .or_else(|| fs::read_to_string(&full_path).ok())
@@ -270,9 +314,14 @@ impl EditorApp {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| rel_file.clone());
+            let title = if staged {
+                format!("{fname} (Staged)")
+            } else {
+                format!("{fname} (Working Tree)")
+            };
             let dv = DiffView::compute(
                 full_path,
-                format!("{fname} (Working Tree)"),
+                title,
                 status,
                 &old_content,
                 &new_content,
@@ -747,6 +796,9 @@ impl EditorApp {
         // Debounced auto-save using configurable delay from Settings page
         self.auto_save = self.settings.auto_save;
         for tab in &mut self.open_tabs {
+            if tab.media.is_some() || tab.large.is_some() {
+                continue;
+            }
             if tab.dirty {
                 if self.settings.auto_save {
                     if let Some(last) = tab.last_edit {
@@ -793,9 +845,9 @@ impl EditorApp {
         {
             let sr_id = Id::new("last_sidebar_auto_refresh");
             let interval_ms = if self.active_tab == ActivityTab::SourceControl {
-                2500
+                3500
             } else {
-                1500
+                4000
             };
             let due = ctx
                 .data(|d| d.get_temp::<Instant>(sr_id))
@@ -804,7 +856,12 @@ impl EditorApp {
             if due {
                 ctx.data_mut(|d| d.insert_temp(sr_id, Instant::now()));
                 if self.active_tab == ActivityTab::Explorer {
-                    self.refresh_explorer();
+                    // Only auto-refresh modest directories on idle timer so giant trees stay snappy
+                    let small_enough = self.expanded_dirs.len() <= 24
+                        && self.dir_cache.values().map(|v| v.len()).sum::<usize>() <= 2500;
+                    if small_enough {
+                        self.refresh_explorer();
+                    }
                 } else {
                     self.refresh_git(ctx);
                 }
@@ -824,6 +881,10 @@ impl EditorApp {
                     continue;
                 };
                 if tab.disk_mtime.is_some_and(|prev| prev != mtime) {
+                    if tab.media.is_some() || tab.large.is_some() {
+                        tab.disk_mtime = Some(mtime);
+                        continue;
+                    }
                     if !tab.dirty {
                         if let Ok(disk_txt) = fs::read_to_string(&tab.path) {
                             let norm = disk_txt.replace("\r\n", "\n");

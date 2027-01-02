@@ -226,6 +226,10 @@ const OPENCODE_FREE_MODELS: [(&str, bool, bool, bool); 10] = [
                                     pname_resp.rect.left() - 10.0,
                                     pname_resp.rect.bottom() + 10.0,
                                 );
+                                // Match outer width of draw_modal_input exactly:
+                                // modal_w = stroke (1.0*2) + inner_margin (4.0*2) + pop_inner_w.
+                                let pop_inner_w = (modal_w - 10.0).max(120.0);
+                                let row_w = (pop_inner_w - 12.0).max(80.0);
                                 let pop_resp = egui::Area::new(Id::new("provider_suggest_popup"))
                                     .order(Order::Tooltip)
                                     .fixed_pos(pop_pos)
@@ -242,15 +246,17 @@ const OPENCODE_FREE_MODELS: [(&str, bool, bool, bool); 10] = [
                                             })
                                             .inner_margin(Margin::symmetric(4.0, 4.0))
                                             .show(ui, |ui| {
-                                                ui.set_width(modal_w - 8.0);
+                                                ui.set_min_width(pop_inner_w);
+                                                ui.set_max_width(pop_inner_w);
                                                 egui::ScrollArea::vertical()
                                                     .id_salt("provider_presets_scroll")
                                                     .max_height(160.0)
                                                     .show(ui, |ui| {
+                                                        ui.set_max_width(pop_inner_w);
                                                         for (idx, &(name, url, fmt)) in matches.iter().enumerate() {
                                                             let is_first = idx == 0;
                                                             let (rr, rresp) = ui.allocate_exact_size(
-                                                                Vec2::new(modal_w - 16.0, 26.0),
+                                                                Vec2::new(row_w, 26.0),
                                                                 Sense::click(),
                                                             );
                                                             if rresp.hovered() || is_first {

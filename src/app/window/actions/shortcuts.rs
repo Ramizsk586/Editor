@@ -173,13 +173,33 @@ impl EditorApp {
             }
         }
         if ctrl_plus {
-            self.settings.font_size = (self.settings.font_size + 1.0).min(24.0);
+            if self.settings_open || self.agent_settings_active {
+                self.ui_zoom = (self.ui_zoom + 0.05).min(1.5);
+                ctx.set_zoom_factor(self.ui_zoom);
+                self.show_toast(format!("UI Zoom: {}%", (self.ui_zoom * 100.0).round() as i32));
+            } else {
+                self.settings.font_size = (self.settings.font_size + 1.0).min(24.0);
+                self.settings.term_font_size = (self.settings.term_font_size + 1.0).min(22.0);
+                self.explorer_zoom = (self.explorer_zoom + 0.1).min(1.6);
+            }
         }
         if ctrl_minus {
-            self.settings.font_size = (self.settings.font_size - 1.0).max(10.0);
+            if self.settings_open || self.agent_settings_active {
+                self.ui_zoom = (self.ui_zoom - 0.05).max(0.75);
+                ctx.set_zoom_factor(self.ui_zoom);
+                self.show_toast(format!("UI Zoom: {}%", (self.ui_zoom * 100.0).round() as i32));
+            } else {
+                self.settings.font_size = (self.settings.font_size - 1.0).max(10.0);
+                self.settings.term_font_size = (self.settings.term_font_size - 1.0).max(9.0);
+                self.explorer_zoom = (self.explorer_zoom - 0.1).max(0.75);
+            }
         }
         if ctrl_zero {
             self.settings.font_size = 13.5;
+            self.settings.term_font_size = 12.0;
+            self.explorer_zoom = 1.0;
+            self.ui_zoom = 1.0;
+            ctx.set_zoom_factor(1.0);
         }
         if ctrl_slash {
             self.toggle_comment_line();

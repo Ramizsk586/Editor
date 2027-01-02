@@ -257,7 +257,7 @@ pub fn generate_commit_message(model: &AiModel, diff_summary: &str) -> Result<St
 
     let body = if is_anthropic {
         format!(
-            "{{\"model\":{},\"max_tokens\":64,\"system\":{},\"messages\":[{{\"role\":\"user\",\"content\":{}}}]}}",
+            "{{\"model\":{},\"max_tokens\":512,\"system\":{},\"messages\":[{{\"role\":\"user\",\"content\":{}}}]}}",
             json_str(&model.model),
             json_str(system_prompt),
             json_str(&user_prompt),
@@ -271,20 +271,20 @@ pub fn generate_commit_message(model: &AiModel, diff_summary: &str) -> Result<St
         )
     } else if is_ollama_native && url.ends_with("/api/generate") {
         format!(
-            "{{\"model\":{},\"stream\":false,\"options\":{{\"num_predict\":64,\"temperature\":0.2}},\"prompt\":{}}}",
+            "{{\"model\":{},\"stream\":false,\"options\":{{\"num_predict\":512,\"temperature\":0.2}},\"prompt\":{}}}",
             json_str(&model.model),
             json_str(&format!("{system_prompt}\n\n{user_prompt}")),
         )
     } else if is_ollama_native {
         format!(
-            "{{\"model\":{},\"stream\":false,\"options\":{{\"num_predict\":64,\"temperature\":0.2}},\"messages\":[{{\"role\":\"system\",\"content\":{}}},{{\"role\":\"user\",\"content\":{}}}]}}",
+            "{{\"model\":{},\"stream\":false,\"options\":{{\"num_predict\":512,\"temperature\":0.2}},\"messages\":[{{\"role\":\"system\",\"content\":{}}},{{\"role\":\"user\",\"content\":{}}}]}}",
             json_str(&model.model),
             json_str(system_prompt),
             json_str(&user_prompt),
         )
     } else {
         format!(
-            "{{\"model\":{},\"stream\":false,\"temperature\":0.2,\"max_tokens\":64,\"messages\":[{{\"role\":\"system\",\"content\":{}}},{{\"role\":\"user\",\"content\":{}}}]}}",
+            "{{\"model\":{},\"stream\":false,\"temperature\":0.2,\"max_tokens\":512,\"messages\":[{{\"role\":\"system\",\"content\":{}}},{{\"role\":\"user\",\"content\":{}}}]}}",
             json_str(&model.model),
             json_str(system_prompt),
             json_str(&user_prompt),
@@ -344,7 +344,7 @@ pub fn generate_commit_message(model: &AiModel, diff_summary: &str) -> Result<St
 
     let output = (|| -> std::io::Result<std::process::Output> {
         let mut child = silent_command("curl.exe")
-            .args(["-sS", "--max-time", "30", "-K", "-"])
+            .args(["-sS", "--max-time", "45", "-K", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -393,7 +393,7 @@ pub fn generate_commit_message(model: &AiModel, diff_summary: &str) -> Result<St
         parse_json(resp_body).ok_or_else(|| "Invalid JSON response from model".to_string())?;
     let text = extract_response_text(&parsed)
         .ok_or_else(|| "Could not find generated text in response".to_string())?;
-    let cleaned = clean_commit_message(&text);
+    let cleaned = clean_commit_message(&strip_think_blocks(&text));
     if cleaned.is_empty() {
         return Err("Model returned an empty commit message".to_string());
     }

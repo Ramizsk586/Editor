@@ -175,7 +175,7 @@ impl Default for EditorSettings {
             font_size: 13.5,
             tab_size: 4,
             show_line_numbers: true,
-            show_indent_guides: false,
+            show_indent_guides: true,
             auto_pairs: true,
             match_brackets: true,
             word_wrap: false,

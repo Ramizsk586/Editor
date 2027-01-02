@@ -12,12 +12,25 @@ impl EditorApp {
         let Some(tab) = self.open_tabs.get_mut(idx) else {
             return;
         };
+        if tab.media.is_some() || tab.large.is_some() {
+            return;
+        }
         let is_py = tab
             .path
             .extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("py"));
         if !is_py {
+            if let Some(new_txt) = crate::app::editor::formatter::beautify_file(&tab.path, &tab.content) {
+                tab.content = new_txt;
+                tab.dirty = true;
+                tab.last_edit = Some(Instant::now());
+                tab.diag_pending = true;
+                tab.cached_galley = None;
+                tab.cached_mm_galley = None;
+                tab.ensure_line_index();
+                tab.recompute_git_diffs();
+            }
             return;
         }
         let mut formatted: Option<String> = None;
@@ -83,6 +96,9 @@ impl EditorApp {
         }
         if let Some(idx) = self.active_tab_idx {
             if let Some(tab) = self.open_tabs.get_mut(idx) {
+                if tab.media.is_some() || tab.large.is_some() {
+                    return false;
+                }
                 let to_write = if let Some(r) = self.review_mgr.get(&tab.path) {
                     r.materialized_disk_content()
                 } else {
@@ -126,6 +142,9 @@ impl EditorApp {
 
     pub(in crate::app::window) fn save_all_tabs(&mut self) {
         for tab in &mut self.open_tabs {
+            if tab.media.is_some() || tab.large.is_some() {
+                continue;
+            }
             let to_write = if let Some(r) = self.review_mgr.get(&tab.path) {
                 r.materialized_disk_content()
             } else {
@@ -185,9 +204,39 @@ impl EditorApp {
             self.ai_inline_loading = false;
             return;
         }
+        if crate::app::preview::media::is_media_file(path) {
+            if path.is_file() {
+                self.open_tabs.push(OpenTab::new_media(path.to_path_buf()));
+                self.active_tab_idx = Some(self.open_tabs.len() - 1);
+                self.agent_settings_active = false;
+                self.ai_inline_open = false;
+                self.ai_inline_rx = None;
+                self.ai_inline_loading = false;
+            } else {
+                self.show_toast("Cannot open missing media file");
+            }
+            return;
+        }
+        // Instant virtualized open for huge files (>= 4 MB, up to multi-GB+)
+        if let Ok(meta) = fs::metadata(path) {
+            if meta.is_file() && meta.len() >= crate::app::editor::large_file::LARGE_FILE_THRESHOLD {
+                self.open_tabs.push(OpenTab::new_large(path.to_path_buf()));
+                self.active_tab_idx = Some(self.open_tabs.len() - 1);
+                self.agent_settings_active = false;
+                self.ai_inline_open = false;
+                self.ai_inline_rx = None;
+                self.ai_inline_loading = false;
+                return;
+            }
+        }
         if let Ok(content) = fs::read_to_string(path) {
-            let norm = content.replace("\r\n", "\n");
+            let norm = if content.contains('\r') {
+                content.replace("\r\n", "\n")
+            } else {
+                content
+            };
             let mut tab = OpenTab::new(path.to_path_buf(), norm);
+            tab.ensure_line_index();
             if path
                 .extension()
                 .and_then(|e| e.to_str())
@@ -211,7 +260,7 @@ impl EditorApp {
         if idx >= self.open_tabs.len() {
             return;
         }
-        if self.auto_save && self.open_tabs[idx].dirty && !self.review_mgr.has_active_review(&self.open_tabs[idx].path) {
+        if self.auto_save && self.open_tabs[idx].dirty && self.open_tabs[idx].media.is_none() && self.open_tabs[idx].large.is_none() && !self.review_mgr.has_active_review(&self.open_tabs[idx].path) {
             let _ = fs::write(&self.open_tabs[idx].path, &self.open_tabs[idx].content);
         }
         let removed_path = self.open_tabs[idx].path.clone();

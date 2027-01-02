@@ -34,14 +34,64 @@ impl EditorApp {
                     ui.add_space(10.0);
 
                     // Top Menu Bar
+                    let draw_menu_item = |ui: &mut egui::Ui,
+                                          row_w: f32,
+                                          label: &str,
+                                          shortcut: &str,
+                                          has_check_col: bool,
+                                          checked: bool,
+                                          accent: Color32|
+                     -> bool {
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(row_w, 22.0), Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(
+                                r,
+                                Rounding::same(3.0),
+                                theme::palette().bg_hover,
+                            );
+                        }
+                        if has_check_col && checked {
+                            icons::draw_check_icon(
+                                ui,
+                                Pos2::new(r.left() + 11.0, r.center().y),
+                                accent,
+                            );
+                        }
+                        let text_x = if has_check_col { r.left() + 24.0 } else { r.left() + 8.0 };
+                        ui.painter().text(
+                            Pos2::new(text_x, r.center().y),
+                            Align2::LEFT_CENTER,
+                            label,
+                            FontId::proportional(12.2),
+                            if resp.hovered() {
+                                theme::TEXT_BRIGHT
+                            } else {
+                                theme::TEXT_PRIMARY
+                            },
+                        );
+                        if !shortcut.is_empty() {
+                            ui.painter().text(
+                                Pos2::new(r.right() - 8.0, r.center().y),
+                                Align2::RIGHT_CENTER,
+                                shortcut,
+                                FontId::proportional(11.0),
+                                theme::TEXT_DIM,
+                            );
+                        }
+                        resp.clicked()
+                    };
+                    let menu_accent = self.settings.accent_color();
                     egui::menu::bar(ui, |ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(10.0, 0.0);
                         ui.spacing_mut().button_padding = Vec2::new(7.0, 3.0);
                         ui.menu_button(
                             RichText::new("File").size(12.5).color(theme::TEXT_PRIMARY),
                             |ui| {
-                                ui.set_min_width(190.0);
-                                if ui.button("New File").clicked() {
+                                let w = 188.0;
+                                ui.set_min_width(w);
+                                ui.set_max_width(w);
+                                ui.spacing_mut().item_spacing = Vec2::new(0.0, 1.0);
+                                if draw_menu_item(ui, w, "New File", "", true, false, menu_accent) {
                                     if let Some(dir) = self.target_dir_for_create() {
                                         self.start_pending(
                                             PendingAction::NewFile(dir),
@@ -52,42 +102,37 @@ impl EditorApp {
                                     }
                                     ui.close_menu();
                                 }
-                                if ui.button("Open File...      Ctrl+Alt+O").clicked() {
+                                if draw_menu_item(ui, w, "Open File...", "Ctrl+Alt+O", true, false, menu_accent) {
                                     self.open_file_dialog();
                                     ui.close_menu();
                                 }
-                                if ui.button("Open Folder...        Ctrl+O").clicked() {
+                                if draw_menu_item(ui, w, "Open Folder...", "Ctrl+O", true, false, menu_accent) {
                                     self.open_folder_dialog(ctx);
                                     ui.close_menu();
                                 }
                                 ui.separator();
-                                if ui.button("Save                  Ctrl+S").clicked() {
+                                if draw_menu_item(ui, w, "Save", "Ctrl+S", true, false, menu_accent) {
                                     self.save_active_tab();
                                     ui.close_menu();
                                 }
-                                if ui.button("Save All").clicked() {
+                                if draw_menu_item(ui, w, "Save All", "", true, false, menu_accent) {
                                     self.save_all_tabs();
                                     ui.close_menu();
                                 }
-                                let auto_lbl = if self.auto_save {
-                                    "✓ Auto Save"
-                                } else {
-                                    "   Auto Save"
-                                };
-                                if ui.button(auto_lbl).clicked() {
+                                if draw_menu_item(ui, w, "Auto Save", "", true, self.auto_save, menu_accent) {
                                     self.settings.auto_save = !self.settings.auto_save;
                                     self.auto_save = self.settings.auto_save;
                                     self.settings.save();
                                     ui.close_menu();
                                 }
                                 ui.separator();
-                                if ui.button("Close Tab             Ctrl+W").clicked() {
+                                if draw_menu_item(ui, w, "Close Tab", "Ctrl+W", true, false, menu_accent) {
                                     if let Some(idx) = self.active_tab_idx {
                                         self.close_tab(idx);
                                     }
                                     ui.close_menu();
                                 }
-                                if ui.button("Exit").clicked() {
+                                if draw_menu_item(ui, w, "Exit", "", true, false, menu_accent) {
                                     self.save_all_tabs();
                                     ctx.send_viewport_cmd(ViewportCommand::Close);
                                 }
@@ -96,13 +141,16 @@ impl EditorApp {
                         ui.menu_button(
                             RichText::new("Edit").size(12.5).color(theme::TEXT_PRIMARY),
                             |ui| {
-                                ui.set_min_width(170.0);
-                                if ui.button("Find in Files  Ctrl+Shift+F").clicked() {
+                                let w = 174.0;
+                                ui.set_min_width(w);
+                                ui.set_max_width(w);
+                                ui.spacing_mut().item_spacing = Vec2::new(0.0, 1.0);
+                                if draw_menu_item(ui, w, "Find in Files", "Ctrl+Shift+F", false, false, menu_accent) {
                                     self.sidebar_open = true;
                                     self.active_tab = ActivityTab::Search;
                                     ui.close_menu();
                                 }
-                                if ui.button("Settings").clicked() {
+                                if draw_menu_item(ui, w, "Settings", "Ctrl+,", false, false, menu_accent) {
                                     self.settings_open = true;
                                     self.diff_view = None;
                                     ui.close_menu();
@@ -114,8 +162,11 @@ impl EditorApp {
                                 .size(12.5)
                                 .color(theme::TEXT_PRIMARY),
                             |ui| {
-                                ui.set_min_width(160.0);
-                                if ui.button("Run Python File").clicked() {
+                                let w = 128.0;
+                                ui.set_min_width(w);
+                                ui.set_max_width(w);
+                                ui.spacing_mut().item_spacing = Vec2::new(0.0, 1.0);
+                                if draw_menu_item(ui, w, "Run Python File", "", false, false, menu_accent) {
                                     self.run_active_python_file(ctx);
                                     ui.close_menu();
                                 }
@@ -124,37 +175,42 @@ impl EditorApp {
                         ui.menu_button(
                             RichText::new("View").size(12.5).color(theme::TEXT_PRIMARY),
                             |ui| {
-                                ui.set_min_width(200.0);
-                                if ui.button("Command Palette  Ctrl+Shift+P").clicked() {
+                                let w = 198.0;
+                                ui.set_min_width(w);
+                                ui.set_max_width(w);
+                                ui.spacing_mut().item_spacing = Vec2::new(0.0, 1.0);
+                                if draw_menu_item(ui, w, "Command Palette", "Ctrl+Shift+P", false, false, menu_accent) {
                                     self.palette_open = true;
                                     self.palette_query.clear();
                                     ui.close_menu();
                                 }
                                 ui.separator();
-                                if ui.button("Toggle Sidebar         Ctrl+B").clicked() {
+                                if draw_menu_item(ui, w, "Toggle Sidebar", "Ctrl+B", false, false, menu_accent) {
                                     self.sidebar_open = !self.sidebar_open;
                                     ui.close_menu();
                                 }
-                                if ui.button("Toggle Terminal        Ctrl+`").clicked() {
+                                if draw_menu_item(ui, w, "Toggle Terminal", "Ctrl+`", false, false, menu_accent) {
                                     self.terminal.open = !self.terminal.open;
                                     ui.close_menu();
                                 }
-                                if ui.button("Python Environments").clicked() {
+                                if draw_menu_item(ui, w, "Python Environments", "", false, false, menu_accent) {
                                     self.sidebar_open = true;
                                     self.active_tab = ActivityTab::Python;
                                     ui.close_menu();
                                 }
                                 ui.separator();
-                                if ui.button("Zoom In").clicked() {
+                                if draw_menu_item(ui, w, "Zoom In", "Ctrl+=", false, false, menu_accent) {
                                     self.settings.font_size =
                                         (self.settings.font_size + 1.0).min(24.0);
                                     self.font_size = self.settings.font_size;
+                                    self.explorer_zoom = (self.explorer_zoom + 0.1).min(1.6);
                                     ui.close_menu();
                                 }
-                                if ui.button("Zoom Out").clicked() {
+                                if draw_menu_item(ui, w, "Zoom Out", "Ctrl+-", false, false, menu_accent) {
                                     self.settings.font_size =
                                         (self.settings.font_size - 1.0).max(10.0);
                                     self.font_size = self.settings.font_size;
+                                    self.explorer_zoom = (self.explorer_zoom - 0.1).max(0.75);
                                     ui.close_menu();
                                 }
                             },

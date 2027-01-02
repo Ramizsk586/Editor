@@ -292,7 +292,10 @@ impl EditorApp {
             let is_expanded = item.is_dir && self.expanded_dirs.contains(&item.path);
             let selected = self.selected_path.as_ref() == Some(&item.path);
 
-            let row_h = 22.0;
+            let z = self.explorer_zoom.clamp(0.75, 1.6);
+            let row_h = 22.0 * z;
+            let indent = 12.0 * z;
+            let font_sz = 12.8 * z;
             let (row_rect, resp) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
 
@@ -306,7 +309,7 @@ impl EditorApp {
 
             // Subtle vertical guide lines
             for d in 1..depth {
-                let gx = row_rect.left() + d as f32 * 12.0 + 4.0;
+                let gx = row_rect.left() + d as f32 * indent + 4.0;
                 ui.painter().line_segment(
                     [
                         Pos2::new(gx, row_rect.top()),
@@ -316,14 +319,14 @@ impl EditorApp {
                 );
             }
 
-            let base_x = row_rect.left() + depth as f32 * 12.0 + 4.0;
+            let base_x = row_rect.left() + depth as f32 * indent + 4.0;
             let cy = row_rect.center().y;
             let text_x = if item.is_dir {
                 icons::draw_chevron(ui, Pos2::new(base_x, cy), is_expanded, theme::TEXT_MUTED);
-                base_x + 12.0
+                base_x + 12.0 * z
             } else {
                 icons::draw_file_type_icon(ui, Pos2::new(base_x + 2.0, cy), &item.path);
-                base_x + 14.0
+                base_x + 14.0 * z
             };
 
             let is_dim = item.name.starts_with('.');
@@ -338,7 +341,7 @@ impl EditorApp {
                 Pos2::new(text_x, cy),
                 Align2::LEFT_CENTER,
                 &item.name,
-                FontId::proportional(12.8),
+                FontId::proportional(font_sz),
                 text_col,
             );
 
@@ -421,6 +424,37 @@ impl EditorApp {
                     self.delete_path(&path_clone);
                     ui.close_menu();
                 }
+                ui.separator();
+                if ui
+                    .add_enabled(
+                        self.explorer_zoom < 1.6,
+                        egui::Button::new("Zoom In").shortcut_text("Ctrl+="),
+                    )
+                    .clicked()
+                {
+                    self.explorer_zoom = (self.explorer_zoom + 0.1).min(1.6);
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(
+                        self.explorer_zoom > 0.75,
+                        egui::Button::new("Zoom Out").shortcut_text("Ctrl+-"),
+                    )
+                    .clicked()
+                {
+                    self.explorer_zoom = (self.explorer_zoom - 0.1).max(0.75);
+                    ui.close_menu();
+                }
+                if ui
+                    .add_enabled(
+                        (self.explorer_zoom - 1.0).abs() > 0.01,
+                        egui::Button::new("Reset Zoom").shortcut_text("Ctrl+0"),
+                    )
+                    .clicked()
+                {
+                    self.explorer_zoom = 1.0;
+                    ui.close_menu();
+                }
             });
 
             if is_expanded {
@@ -431,6 +465,24 @@ impl EditorApp {
 
     pub(in crate::app::window) fn draw_explorer_body(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let tree_h = ui.available_height().max(60.0);
+        let explorer_rect = Rect::from_min_size(
+            ui.cursor().left_top(),
+            Vec2::new(ui.available_width(), tree_h),
+        );
+        // VS Code-style Ctrl+MouseWheel zoom inside the Explorer area
+        if ui.rect_contains_pointer(explorer_rect) {
+            let (ctrl, scroll_y) = ctx.input(|i| {
+                let c = i.modifiers.ctrl || i.modifiers.command;
+                let dy = i.raw_scroll_delta.y;
+                (c, dy)
+            });
+            if ctrl && scroll_y.abs() > 0.5 {
+                let step = if scroll_y > 0.0 { 0.08 } else { -0.08 };
+                self.explorer_zoom = (self.explorer_zoom + step).clamp(0.75, 1.6);
+                ctx.data_mut(|d| d.insert_temp(Id::new("wheel_zoom_consumed"), true));
+            }
+        }
+        let z = self.explorer_zoom.clamp(0.75, 1.6);
 
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), tree_h),
@@ -446,7 +498,7 @@ impl EditorApp {
                                 .unwrap_or_else(|| "Folder".to_string());
                             let root_exp = self.expanded_dirs.contains(&root);
                             let (h_rect, h_resp) = ui.allocate_exact_size(
-                                Vec2::new(ui.available_width(), 22.0),
+                                Vec2::new(ui.available_width(), 22.0 * z),
                                 Sense::click(),
                             );
                             if h_resp.hovered() {
@@ -463,10 +515,10 @@ impl EditorApp {
                                 theme::TEXT_PRIMARY,
                             );
                             ui.painter().text(
-                                Pos2::new(h_rect.left() + 20.0, h_rect.center().y),
+                                Pos2::new(h_rect.left() + 20.0 * z, h_rect.center().y),
                                 Align2::LEFT_CENTER,
                                 &root_name,
-                                FontId::proportional(12.8),
+                                FontId::proportional(12.8 * z),
                                 theme::TEXT_BRIGHT,
                             );
                             if h_resp.clicked() {
@@ -508,6 +560,37 @@ impl EditorApp {
                                 if ui.button("Open in Terminal").clicked() {
                                     self.terminal.set_cwd(&root_ctx_path);
                                     self.terminal.open = true;
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui
+                                    .add_enabled(
+                                        self.explorer_zoom < 1.6,
+                                        egui::Button::new("Zoom In").shortcut_text("Ctrl+="),
+                                    )
+                                    .clicked()
+                                {
+                                    self.explorer_zoom = (self.explorer_zoom + 0.1).min(1.6);
+                                    ui.close_menu();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.explorer_zoom > 0.75,
+                                        egui::Button::new("Zoom Out").shortcut_text("Ctrl+-"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.explorer_zoom = (self.explorer_zoom - 0.1).max(0.75);
+                                    ui.close_menu();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        (self.explorer_zoom - 1.0).abs() > 0.01,
+                                        egui::Button::new("Reset Zoom").shortcut_text("Ctrl+0"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.explorer_zoom = 1.0;
                                     ui.close_menu();
                                 }
                             });
@@ -554,6 +637,42 @@ impl EditorApp {
                                                     .clicked()
                                                 {
                                                     self.paste_into(&root_empty);
+                                                    ui.close_menu();
+                                                }
+                                                ui.separator();
+                                                if ui
+                                                    .add_enabled(
+                                                        self.explorer_zoom < 1.6,
+                                                        egui::Button::new("Zoom In")
+                                                            .shortcut_text("Ctrl+="),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.explorer_zoom =
+                                                        (self.explorer_zoom + 0.1).min(1.6);
+                                                    ui.close_menu();
+                                                }
+                                                if ui
+                                                    .add_enabled(
+                                                        self.explorer_zoom > 0.75,
+                                                        egui::Button::new("Zoom Out")
+                                                            .shortcut_text("Ctrl+-"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.explorer_zoom =
+                                                        (self.explorer_zoom - 0.1).max(0.75);
+                                                    ui.close_menu();
+                                                }
+                                                if ui
+                                                    .add_enabled(
+                                                        (self.explorer_zoom - 1.0).abs() > 0.01,
+                                                        egui::Button::new("Reset Zoom")
+                                                            .shortcut_text("Ctrl+0"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.explorer_zoom = 1.0;
                                                     ui.close_menu();
                                                 }
                                             });

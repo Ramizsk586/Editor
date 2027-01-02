@@ -138,7 +138,6 @@ impl EditorApp {
                     }),
             )
             .show(ctx, |ui| {
-                let panel_outer = ui.max_rect();
                 let bubble_rect = ui.available_rect_before_wrap();
                 ui.painter().rect_filled(
                     bubble_rect,
@@ -307,12 +306,44 @@ impl EditorApp {
                     }
                 });
 
-                // Invisible drag handle inside the gap (no separator line!)
+                // Invisible drag handle centered in the 6px gap between Sidebar and Editor
+                // (panel_outer is AFTER SidePanel's right: 3.0 margin; Editor adds left: 3.0).
+                let gap_cx = bubble_rect.right() + 3.0;
                 let grip = Rect::from_min_max(
-                    Pos2::new(panel_outer.right() - 4.0, panel_outer.top() + 8.0),
-                    Pos2::new(panel_outer.right() + 4.0, panel_outer.bottom() - 8.0),
+                    Pos2::new(gap_cx - 4.0, bubble_rect.top() + 8.0),
+                    Pos2::new(gap_cx + 4.0, bubble_rect.bottom() - 8.0),
                 );
                 let grip_resp = ui.interact(grip, Id::new("sidebar_resize_grip"), Sense::drag());
+                let editor_right = if self.terminal.open && self.right_panel_rect.left() > gap_cx {
+                    self.right_panel_rect.left()
+                } else {
+                    ctx.screen_rect().right()
+                };
+                let show_dots = grip_resp.hovered()
+                    || grip_resp.dragged()
+                    || ctx.input(|i| {
+                        i.pointer.hover_pos().is_some_and(|hp| {
+                            hp.x >= bubble_rect.left()
+                                && hp.x <= editor_right
+                                && hp.y >= bubble_rect.top()
+                                && hp.y <= bubble_rect.bottom()
+                        })
+                    });
+                if show_dots {
+                    let dot_col = if grip_resp.hovered() || grip_resp.dragged() {
+                        theme::TEXT_BRIGHT
+                    } else {
+                        theme::TEXT_DIM
+                    };
+                    let cy = bubble_rect.center().y;
+                    let gp = ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Foreground,
+                        Id::new("sidebar_grip_dots"),
+                    ));
+                    for dy in [-4.5_f32, 0.0, 4.5] {
+                        gp.circle_filled(Pos2::new(gap_cx, cy + dy), 1.1, dot_col);
+                    }
+                }
                 if grip_resp.hovered() || grip_resp.dragged() {
                     ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }

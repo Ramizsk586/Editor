@@ -570,9 +570,19 @@ pub(in crate::app::editor::languages::syntax) fn highlight_markup(
             job.append(&text[s..i], 0.0, fmt_attr.clone());
             continue;
         }
-        let cl = text[i..].chars().next().unwrap().len_utf8();
-        job.append(&text[i..i + cl], 0.0, fmt_text.clone());
-        i += cl;
+        // Coalesce contiguous plain-text runs instead of allocating 1 LayoutSection per character.
+        let s = i;
+        while i < len {
+            let nb = bytes[i];
+            if nb == b'<' || nb == b'>' || nb == b'"' || nb == b'\'' {
+                break;
+            }
+            if in_tag && (nb.is_ascii_alphabetic() || nb == b'-') {
+                break;
+            }
+            i += text[i..].chars().next().unwrap().len_utf8();
+        }
+        job.append(&text[s..i], 0.0, fmt_text.clone());
     }
 }
 
